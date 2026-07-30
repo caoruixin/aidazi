@@ -9,9 +9,7 @@ decision applier's fingerprint reconciliation. Hermetic: MockAdapter canned
 verdicts (callables make REAL commits in temp git repos), injected clock; the
 aidazi repo itself is never a fixture."""
 
-import json
 import os
-import subprocess
 import sys
 import tempfile
 import unittest
@@ -43,7 +41,6 @@ from _flow_test_support import (  # noqa: E402
     FakeClock,
     committing_deliver,
     deliver_verdict,
-    finding,
     flow_charter,
     git,
     make_git_repo,
