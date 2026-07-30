@@ -10,6 +10,13 @@
   ],
   "additionalProperties": false,
   "properties": {
+    "orchestration_mode": {
+      "type": "string",
+      "enum": [
+        "delivery",
+        "flow"
+      ]
+    },
     "mission": {
       "type": "object",
       "required": [
@@ -77,11 +84,6 @@
         },
         "approved_scope": {
           "type": "object",
-          "required": [
-            "subsprint_sequence",
-            "layers_allowed",
-            "modules_in_scope"
-          ],
           "additionalProperties": false,
           "properties": {
             "subsprint_sequence": {
@@ -264,14 +266,6 @@
     },
     "tooling": {
       "type": "object",
-      "required": [
-        "research",
-        "deliver",
-        "dev",
-        "review",
-        "eval",
-        "acceptance"
-      ],
       "additionalProperties": false,
       "properties": {
         "research": {
@@ -279,6 +273,101 @@
         },
         "deliver": {
           "$ref": "#/$defs/agent_tooling"
+        },
+        "plan": {
+          "allOf": [
+            {
+              "$ref": "#/$defs/agent_tooling"
+            },
+            {
+              "type": "object",
+              "properties": {
+                "sandbox": {
+                  "type": "string",
+                  "enum": [
+                    "workspace_write",
+                    "read_only"
+                  ],
+                  "default": "read_only"
+                }
+              }
+            }
+          ]
+        },
+        "plan_review": {
+          "allOf": [
+            {
+              "$ref": "#/$defs/agent_tooling"
+            },
+            {
+              "type": "object",
+              "properties": {
+                "nonconvergence_review_threshold": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "default": 8
+                },
+                "sandbox": {
+                  "type": "string",
+                  "enum": [
+                    "workspace_write",
+                    "read_only"
+                  ],
+                  "default": "read_only"
+                }
+              }
+            }
+          ]
+        },
+        "qa": {
+          "allOf": [
+            {
+              "$ref": "#/$defs/agent_tooling"
+            },
+            {
+              "type": "object",
+              "required": [
+                "write_allowlist"
+              ],
+              "properties": {
+                "write_allowlist": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "minItems": 1
+                },
+                "do_not_touch": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                },
+                "loop": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "max_rounds": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 3,
+                      "default": 3
+                    }
+                  }
+                },
+                "sandbox": {
+                  "type": "string",
+                  "enum": [
+                    "workspace_write",
+                    "read_only"
+                  ],
+                  "default": "workspace_write"
+                }
+              }
+            }
+          ]
         },
         "dev": {
           "allOf": [
@@ -724,6 +813,106 @@
       }
     }
   },
+  "allOf": [
+    {
+      "if": {
+        "required": [
+          "orchestration_mode"
+        ],
+        "properties": {
+          "orchestration_mode": {
+            "const": "flow"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "tooling": {
+            "required": [
+              "plan",
+              "plan_review",
+              "deliver",
+              "qa",
+              "eval"
+            ],
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "research"
+                  ]
+                },
+                {
+                  "required": [
+                    "dev"
+                  ]
+                },
+                {
+                  "required": [
+                    "review"
+                  ]
+                },
+                {
+                  "required": [
+                    "acceptance"
+                  ]
+                },
+                {
+                  "required": [
+                    "e2e"
+                  ]
+                }
+              ]
+            }
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "tooling": {
+            "required": [
+              "research",
+              "deliver",
+              "dev",
+              "review",
+              "eval",
+              "acceptance"
+            ],
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "plan"
+                  ]
+                },
+                {
+                  "required": [
+                    "plan_review"
+                  ]
+                },
+                {
+                  "required": [
+                    "qa"
+                  ]
+                }
+              ]
+            }
+          },
+          "autonomy": {
+            "properties": {
+              "approved_scope": {
+                "required": [
+                  "subsprint_sequence",
+                  "layers_allowed",
+                  "modules_in_scope"
+                ]
+              }
+            }
+          }
+        }
+      }
+    }
+  ],
   "$defs": {
     "agent_tooling": {
       "type": "object",
@@ -1100,5 +1289,5 @@
     }
   },
   "x-canonical-source": "mission-charter.schema.json",
-  "x-canonical-sha256": "91a6897a01f9a38304ba56991965497a59a6ff802fdf6d0ec04ae878d27b07aa"
+  "x-canonical-sha256": "4176cf2980bc70a55fe11ea51cf6eb086cebe89eb7f5f3577269098af0c41eb6"
 }
