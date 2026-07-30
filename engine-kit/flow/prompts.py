@@ -13,10 +13,10 @@ Every function is a PURE ``str`` producer: no clock, no filesystem, no
 randomness — the same inputs always render the same bytes (golden-tested under
 ``tests/fixtures/golden/``). The ENGINE reads files/state and passes content in.
 
-TODO-G2: ``severity_rubric_block`` pins the canonical severity wording locally
-until ``governance/flow-governance.md`` lands (cluster G2) — once G2 lands, that
-document becomes the canonical source and the drift guard in test_prompts must
-be repointed at it (same literal, single source).
+Severity wording: ``governance/flow-governance.md`` §6 is the CANONICAL home of
+the flow severity rubric (cluster G2); ``severity_rubric_block`` mirrors its
+three P0/P1/P2 lines verbatim, and the drift guard in test_prompts parses the
+doc and pins doc-vs-prompt equality (same literal, single source).
 """
 
 from __future__ import annotations
@@ -47,7 +47,11 @@ PLAN_SECTIONS: tuple[str, ...] = (
 
 
 def severity_rubric_block() -> str:
-    """The SINGLE severity rubric (plan review and QA share it verbatim)."""
+    """The SINGLE severity rubric (plan review and QA share it verbatim).
+
+    Canonical wording: governance/flow-governance.md §6 — the three P0/P1/P2
+    lines below mirror that section EXACTLY; the drift guard in test_prompts
+    parses the doc and asserts line-level equality (change both together)."""
     return (
         "## Severity rubric (canonical — the same bar every round)\n"
         "- P0 — data error / security hole / contract break / feature unusable.\n"

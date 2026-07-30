@@ -1,13 +1,15 @@
 """Cluster B/C tests — flow.prompts: byte-exact golden fixtures for the four
 Cluster-B projections (plan R1, plan RN-with-ledger, plan-review R1,
 plan-review RN-with-history) plus the Cluster-C deliver projections (initial
-deliver, eval-retry-with-tail) + drift guards (the pinned severity rubric is
-the single source in the review prompts — TODO-G2 repoints it at
-flow-governance.md when that lands; the projections carry their schema output
-contracts and the finding-id stability contract). Pure-function tests: no
-engine, no I/O beyond reading the checked-in fixtures."""
+deliver, eval-retry-with-tail) + drift guards (the severity rubric's canonical
+source is governance/flow-governance.md §6 since cluster G2 — the guard parses
+the doc and pins doc-vs-prompt line equality; the projections carry their
+schema output contracts and the finding-id stability contract). Pure-function
+tests: no engine, no I/O beyond reading the checked-in fixtures + the
+governance doc."""
 
 import os
+import re
 import sys
 import unittest
 
@@ -280,20 +282,42 @@ class GoldenTests(unittest.TestCase):
 
 
 class DriftGuardTests(unittest.TestCase):
-    # TODO-G2: when governance/flow-governance.md lands (cluster G2), it
-    # becomes the canonical severity wording — repoint this pinned literal at
-    # that document (same text, single source) and assert file-level equality.
-    PINNED_RUBRIC_LINES = (
-        "- P0 — data error / security hole / contract break / feature "
-        "unusable.",
-        "- P1 — clear behavioral defect, or output that misleads its users.",
-        "- P2 — improvement; listed separately, NEVER mixed into P0/P1.",
-    )
+    # G2 repoint: governance/flow-governance.md §6 is the CANONICAL severity
+    # wording; severity_rubric_block mirrors its three P0/P1/P2 lines VERBATIM.
+    # The guard parses the doc (no pinned copy here) and asserts line-level
+    # doc-vs-prompt equality, so the two sources cannot drift apart silently.
+    FLOW_GOVERNANCE_PATH = os.path.join(
+        os.path.dirname(_ENGINE_KIT_DIR), "governance", "flow-governance.md")
 
-    def test_severity_rubric_is_the_pinned_literal(self):
-        block = prompts.severity_rubric_block()
-        for line in self.PINNED_RUBRIC_LINES:
-            self.assertIn(line, block)
+    @staticmethod
+    def _rubric_lines(text):
+        """The '- P0/P1/P2 — …' bullet lines of a text block, in order."""
+        return [ln for ln in text.splitlines()
+                if ln.startswith(("- P0 — ", "- P1 — ", "- P2 — "))]
+
+    def _doc_section_6(self):
+        with open(self.FLOW_GOVERNANCE_PATH, encoding="utf-8") as fh:
+            doc = fh.read()
+        m = re.search(r"^## §6 .*?$(.*?)(?=^## §|\Z)", doc,
+                      re.MULTILINE | re.DOTALL)
+        self.assertIsNotNone(
+            m, "governance/flow-governance.md has no '## §6 …' section — the "
+               "canonical severity rubric home moved without updating this "
+               "drift guard")
+        return m.group(1)
+
+    def test_severity_rubric_equals_flow_governance_section_6(self):
+        doc_lines = self._rubric_lines(self._doc_section_6())
+        block_lines = self._rubric_lines(prompts.severity_rubric_block())
+        self.assertEqual(
+            len(doc_lines), 3,
+            f"flow-governance.md §6 must carry exactly the three P0/P1/P2 "
+            f"rubric lines (found {len(doc_lines)}: {doc_lines!r})")
+        self.assertEqual(
+            block_lines, doc_lines,
+            "severity_rubric_block no longer mirrors the canonical rubric in "
+            "governance/flow-governance.md §6 — change both together (and "
+            "re-hash the doc in constraint-inventory/_sources.yaml)")
 
     def test_review_prompts_carry_the_single_source_rubric(self):
         block = prompts.severity_rubric_block()
