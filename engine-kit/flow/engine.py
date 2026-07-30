@@ -152,6 +152,8 @@ CHECKPOINT_DELIVER_GATE_HARD_FAIL = "deliver_gate_hard_fail"
 CHECKPOINT_BUDGET_EXCEEDED = "budget_exceeded"
 
 #: verdict/ingestion schema files under schemas/flow/ (keyed by schema_key).
+#: round_ledger + plan_signoff are document (not spawn) schemas — loaded here so
+#: ledger.py / signoff.py validate against the SAME fail-closed authority.
 FLOW_SCHEMA_FILES: dict[str, str] = {
     "plan": "flow-plan-verdict.schema.json",
     "plan_review": "flow-plan-review-verdict.schema.json",
@@ -160,6 +162,8 @@ FLOW_SCHEMA_FILES: dict[str, str] = {
     "triage": "flow-triage-verdict.schema.json",
     "checkpoint_decision": "flow-checkpoint-decision.schema.json",
     "state": "flow-state.schema.json",
+    "round_ledger": "flow-round-ledger.schema.json",
+    "plan_signoff": "flow-plan-signoff.schema.json",
 }
 
 #: spawn role → the charter tooling key its config/adapter routes under
@@ -359,6 +363,12 @@ class FlowEngine:
         # (Cluster B). Until wired, any post-signoff assertion fails CLOSED.
         self._signoff_freshness_check: Optional[
             Callable[["FlowEngine"], None]] = None
+        # Spawn charter provider (Cluster B skill grants): fn(charter_key) ->
+        # the charter dict to resolve THAT role's effective skills against
+        # (a deep-copied grant overlay — the signed self.charter is NEVER
+        # mutated; its content hash is bound into resume + signoff freshness).
+        # Routing (tools/sandbox/network) always reads the signed charter.
+        self._spawn_charter_provider: Optional[Callable[[str], dict]] = None
 
     # ------------------------------------------------------------------ #
     # Extension-point registration (Clusters B/C/D).
@@ -398,6 +408,12 @@ class FlowEngine:
     def set_signoff_freshness_check(
             self, fn: Callable[["FlowEngine"], None]) -> None:
         self._signoff_freshness_check = fn
+
+    def set_spawn_charter_provider(self, fn: Callable[[str], dict]) -> None:
+        """Register the per-spawn charter provider (Cluster B): ``fn(charter_key)``
+        returns the charter to resolve the role's effective skill config against
+        (e.g. the accepted-skill-grant overlay for plan/deliver — NEVER qa)."""
+        self._spawn_charter_provider = fn
 
     # ------------------------------------------------------------------ #
     # Public entry points.
@@ -621,9 +637,13 @@ class FlowEngine:
             raise self._gate_hard_fail(
                 f"no adapter wired for role {role!r}", self.state.state)
         charter_key = CHARTER_KEY_BY_ROLE[role]
+        charter_for_role = self.charter
+        if self._spawn_charter_provider is not None:
+            charter_for_role = (self._spawn_charter_provider(charter_key)
+                                or self.charter)
         try:
             effective = effective_roles.resolve_role_config(
-                self.charter, charter_key)
+                charter_for_role, charter_key)
         except effective_roles.EffectiveConfigError as exc:
             raise self._gate_hard_fail(
                 f"effective role config for {role!r} failed: {exc}",

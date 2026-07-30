@@ -335,6 +335,14 @@ class FlowState:
     spawn_count: int = 0
     eval_retry_used: bool = False
     plan_doc: Optional[dict] = None
+    #: Cluster B — skill self-selection record {"requested","accepted","rejected"}
+    #: (cumulative across plan rounds; rejected entries carry {"id","reason"}).
+    skill_grant: Optional[dict] = None
+    #: Cluster B — plan↔plan-review loop bookkeeping: the dry-stop accumulator,
+    #: the nonconvergence armed window (baseline round + round budget, reset by
+    #: rearm/re_scope), one-shot re_scope guidance, and the latest plan-review
+    #: verdict transcript ref projected into the next plan revision.
+    plan_loop: Optional[dict] = None
     pre_deliver_baseline: Optional[WorkspaceFingerprint] = None
     qa_round_baseline: Optional[WorkspaceFingerprint] = None
     signoff_ref: Optional[str] = None
@@ -363,6 +371,10 @@ class FlowState:
             **({"eval_retry_used": True} if self.eval_retry_used else {}),
             **({"plan_doc": dict(self.plan_doc)}
                if self.plan_doc is not None else {}),
+            **({"skill_grant": dict(self.skill_grant)}
+               if self.skill_grant is not None else {}),
+            **({"plan_loop": dict(self.plan_loop)}
+               if self.plan_loop is not None else {}),
             **({"pre_deliver_baseline": self.pre_deliver_baseline.to_dict()}
                if self.pre_deliver_baseline is not None else {}),
             **({"qa_round_baseline": self.qa_round_baseline.to_dict()}
@@ -403,6 +415,10 @@ class FlowState:
             spawn_count=int(d.get("spawn_count", 0)),
             eval_retry_used=bool(d.get("eval_retry_used", False)),
             plan_doc=dict(d["plan_doc"]) if d.get("plan_doc") is not None else None,
+            skill_grant=(dict(d["skill_grant"])
+                         if d.get("skill_grant") is not None else None),
+            plan_loop=(dict(d["plan_loop"])
+                       if d.get("plan_loop") is not None else None),
             pre_deliver_baseline=(WorkspaceFingerprint.from_dict(pre)
                                   if pre is not None else None),
             qa_round_baseline=(WorkspaceFingerprint.from_dict(qab)

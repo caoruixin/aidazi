@@ -87,6 +87,7 @@ class MockAdapter(Adapter):
         # no sandbox) — it only stores what it was handed.
         self.history.append(
             {"role": role, "call_index": idx, "harness": self.harness,
+             "prompt": prompt,
              "tools": list(tools),
              "connectors": list(connectors) if connectors else [],
              "sandbox": sandbox, "network_access": network_access is True}

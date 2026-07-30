@@ -102,6 +102,97 @@
         }
       }
     },
+    "skill_grant": {
+      "type": "object",
+      "required": [
+        "requested",
+        "accepted",
+        "rejected"
+      ],
+      "additionalProperties": false,
+      "description": "Cluster B skill self-selection record (PLAN §4.4): plan-verdict requested_skills validated against the CLOSED catalog + role compatibility (cap 4, fail-closed). Cumulative across plan rounds; rejected ids carry the rejection reason and are surfaced in the next plan prompt footer. Accepted grants mount to plan/deliver/triage via a deep-copied charter overlay — NEVER to qa (independence).",
+      "properties": {
+        "requested": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "accepted": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "rejected": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "id",
+              "reason"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "id": {
+                "type": "string",
+                "minLength": 1
+              },
+              "reason": {
+                "type": "string",
+                "minLength": 1
+              }
+            }
+          }
+        }
+      }
+    },
+    "plan_loop": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Cluster B plan↔plan-review loop bookkeeping (PLAN §4.2): the dry-stop accumulator (loop_controller rounds_since_new_finding), the nonconvergence ARMED WINDOW (window_baseline_round = completed review rounds at the last (re)arm; window_budget = review rounds granted before the plan_review_nonconvergence trigger fires — charter default 8, reset by rearm/re_scope), one-shot re_scope human guidance, and the latest plan-review verdict transcript ref projected into the next plan revision.",
+      "properties": {
+        "rounds_since_new_finding": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "reviews_committed": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Committed review-round counter — moves atomically with each review transition; ledger rounds past it are an uncommitted fold from a crashed step (rewound on re-entry), rounds at it are committed history a rearm re-entry keeps."
+        },
+        "window_baseline_round": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "window_budget": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "re_scope_guidance": {
+          "type": "string"
+        },
+        "last_review_verdict": {
+          "type": "object",
+          "required": [
+            "path",
+            "sha256"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "path": {
+              "type": "string",
+              "minLength": 1
+            },
+            "sha256": {
+              "$ref": "#/$defs/sha256"
+            }
+          }
+        }
+      }
+    },
     "pre_deliver_baseline": {
       "$ref": "#/$defs/workspace_fingerprint"
     },

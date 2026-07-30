@@ -30,7 +30,10 @@
                 "status": {"type": "string", "enum": ["open", "fixed", "rejected", "contested", "resolved"]},
                 "first_seen_round": {"type": "integer", "minimum": 1},
                 "rationale": {"type": "string", "description": "The rejection/arbitration rationale when status is rejected/resolved."},
-                "commit_ref": {"type": "string", "description": "The fix commit when status=fixed."}
+                "commit_ref": {"type": "string", "description": "The fix commit when status=fixed."},
+                "evidence_file": {"type": "string", "description": "First evidence file cited when the finding was last reported — an id-stability fallback key component (a reviewer that breaks id stability is folded by the (severity, first-evidence-file, category) heuristic, PLAN §4.1)."},
+                "category": {"type": "string", "description": "Reviewer category recorded when the finding was last reported — the strictly-tightening third fallback-key component (empty for QA findings, which carry no category)."},
+                "open_streak": {"type": "integer", "minimum": 0, "description": "Consecutive rounds this finding has ended OPEN (identity-continuous across an id-stability fold) — the same-P0-N-consecutive-rounds trigger reads it."}
               }
             }
           },
@@ -47,7 +50,8 @@
       "properties": {
         "plan_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
         "do_not_touch": {"type": "array", "items": {"type": "string"}},
-        "deliberately_not_delivered": {"type": "array", "items": {"type": "string"}}
+        "deliberately_not_delivered": {"type": "array", "items": {"type": "string"}},
+        "locked_decisions": {"type": "array", "items": {"type": "string"}, "description": "The plan's locked decisions (append-only, do-not-overturn) — projected into every revise/review prompt so no round can silently re-litigate them."}
       }
     },
     "env_fixtures": {
