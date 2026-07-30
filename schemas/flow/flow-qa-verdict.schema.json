@@ -1,0 +1,75 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aidazi.framework/schemas/flow/flow-qa-verdict.schema.json",
+  "title": "Flow QA Agent verdict (flow-orchestration PLAN §4.3)",
+  "description": "Output of ONE flow_qa round. QA independence discipline (PLAN §3): different model + isolated stack vs deliver; the signed plan IS the requirement doc; report ONLY what was actually executed/verified; investigated false positives are REPORTED, not dropped; functional code is never edited (findings only). Every finding carries a mandatory repro. blocking_count is a self-report used only for cross-checking — the ENGINE derives the authoritative count from findings[] severity ∈ {P0,P1} with ledger status open (mismatch ⇒ gate fail, PLAN §4.4).",
+  "type": "object",
+  "required": ["schema", "round", "decision", "blocking_count", "summary", "findings", "investigated_false_positives", "environmental_failures"],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {"const": "flow-qa-verdict@1"},
+    "round": {"type": "integer", "minimum": 1},
+    "decision": {
+      "type": "string",
+      "enum": ["pass", "fail"],
+      "description": "pass = the exact 'NO P0/P1 ISSUES' claim (P2s may still be listed); fail = at least one P0/P1 finding."
+    },
+    "blocking_count": {"type": "integer", "minimum": 0},
+    "summary": {"type": "string", "minLength": 1},
+    "findings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "severity", "evidence", "repro", "rationale"],
+        "additionalProperties": false,
+        "properties": {
+          "id": {"type": "string", "minLength": 1, "description": "STABLE across rounds for the same underlying issue (ledger folding + triage dispositions key on it)."},
+          "severity": {"type": "string", "enum": ["P0", "P1", "P2"]},
+          "evidence": {
+            "type": "array",
+            "items": {"type": "string", "pattern": "^.+:\\d+(-\\d+)?$"},
+            "minItems": 1
+          },
+          "repro": {"type": "string", "minLength": 1, "description": "MANDATORY: the real command/steps + observed output tail that reproduce the issue (a finding without an executed repro is schema-invalid)."},
+          "rationale": {"type": "string", "minLength": 1, "description": "issue — why it matters — suggested fix direction."}
+        }
+      }
+    },
+    "artifacts": {
+      "type": "array",
+      "items": {"type": "string", "minLength": 1},
+      "description": "Paths (inside the QA write_allowlist / report dir) of evidence artifacts this round produced; manifest-hashed by the engine."
+    },
+    "investigated_false_positives": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["claim", "why_not_a_finding"],
+        "additionalProperties": false,
+        "properties": {
+          "claim": {"type": "string", "minLength": 1},
+          "why_not_a_finding": {"type": "string", "minLength": 1}
+        }
+      },
+      "description": "Suspicions QA chased and ruled out — reported, never silently dropped (may be empty)."
+    },
+    "tests_added": {
+      "type": "array",
+      "items": {"type": "string", "minLength": 1},
+      "description": "Test files/ids QA added (inside the write_allowlist)."
+    },
+    "environmental_failures": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["description", "evidence"],
+        "additionalProperties": false,
+        "properties": {
+          "description": {"type": "string", "minLength": 1},
+          "evidence": {"type": "string", "minLength": 1}
+        }
+      },
+      "description": "Failures attributed to the ENVIRONMENT (not the delivery) — kept separate so they never inflate blocking counts (may be empty)."
+    }
+  }
+}

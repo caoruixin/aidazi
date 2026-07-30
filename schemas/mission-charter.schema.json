@@ -7,6 +7,11 @@
   "required": ["mission", "autonomy", "budget", "tooling"],
   "additionalProperties": false,
   "properties": {
+    "orchestration_mode": {
+      "type": "string",
+      "enum": ["delivery", "flow"],
+      "description": "Flow-orchestration discriminator (docs/plans/flow-orchestration/PLAN.md §5.3). OPTIONAL. Absent ⇒ delivery (the legacy 5-agent chain, ZERO behavior change — every existing charter stays byte-valid). 'flow' opts the charter into the experimental 4-agent flow engine (engine-kit/flow/): tooling then requires plan/plan_review/deliver/qa/eval and forbids the legacy-only role keys, and approved_scope.subsprint_sequence is no longer required (the signed PLAN is flow's sole scope authority). The mode split is enforced by the root allOf if/then/else below; charter_validator dispatches its checkpoint set + semantic checks on this field (unknown value = fail-closed strictest)."
+    },
     "mission": {
       "type": "object",
       "required": ["id", "goal"],
@@ -48,7 +53,7 @@
         },
         "approved_scope": {
           "type": "object",
-          "required": ["subsprint_sequence", "layers_allowed", "modules_in_scope"],
+          "description": "Requiredness is MODE-SPLIT by the root allOf (PLAN §5.3 / R2 P1-3): delivery mode requires subsprint_sequence + layers_allowed + modules_in_scope (the pre-flow contract, unchanged); flow mode requires NONE of them — flow's scope authority is the human-signed PLAN, and forcing fake sub-sprint data would create a second scope authority. All fields stay declarable under either mode.",
           "additionalProperties": false,
           "properties": {
             "subsprint_sequence": {
@@ -154,11 +159,79 @@
     },
     "tooling": {
       "type": "object",
-      "required": ["research", "deliver", "dev", "review", "eval", "acceptance"],
+      "description": "Requiredness is MODE-SPLIT by the root allOf (PLAN §5.3): delivery mode requires the 6 legacy keys (research/deliver/dev/review/eval/acceptance — the pre-flow contract, unchanged) and forbids the flow-only keys (plan/plan_review/qa); flow mode requires [plan, plan_review, deliver, qa, eval] (flow's deliver/triage eval gates depend on tooling.eval.cmd) and forbids the legacy-only keys (research/dev/review/acceptance/e2e).",
       "additionalProperties": false,
       "properties": {
         "research": {"$ref": "#/$defs/agent_tooling"},
         "deliver": {"$ref": "#/$defs/agent_tooling"},
+        "plan": {
+          "description": "Flow mode ONLY (PLAN §5.1/§5.3). The Flow Plan Agent (internal role flow_plan): authors/revises the plan document; read-only toward the repo (the ENGINE writes PLAN.md). sandbox is PINNED to read_only — a plan author with write access would bypass the engine-written-PLAN discipline (F#1); charter_validator ERRORs on workspace_write as the semantic backstop. Independence vs plan_review is ERROR-enforced (effective harness AND model must both differ and be provable).",
+          "allOf": [
+            {"$ref": "#/$defs/agent_tooling"},
+            {
+              "type": "object",
+              "properties": {
+                "sandbox": {"type": "string", "const": "read_only", "default": "read_only"}
+              }
+            }
+          ]
+        },
+        "plan_review": {
+          "description": "Flow mode ONLY (PLAN §5.1/§5.3). The Flow Plan-Review Agent (internal role flow_plan_review): adversarial read-only reviewer of the plan; MUST differ from tooling.plan in BOTH effective harness and model (validator ERROR, no WARN tier).",
+          "allOf": [
+            {"$ref": "#/$defs/agent_tooling"},
+            {
+              "type": "object",
+              "properties": {
+                "nonconvergence_review_threshold": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "default": 8,
+                  "description": "Review-round threshold at which the plan_review_nonconvergence MANDATORY_CHECKPOINT escalates to a human (PLAN §5.2; also fires when the same P0 survives 3 consecutive rounds). Absent ⇒ the engine default 8."
+                },
+                "sandbox": {"type": "string", "const": "read_only", "default": "read_only", "description": "PINNED to read_only (F#2: plan_review is a read-only judge; workspace_write is schema-rejected AND validator-ERRORed)."}
+              }
+            }
+          ]
+        },
+        "qa": {
+          "description": "Flow mode ONLY (PLAN §5.1/§5.3). The Flow QA Agent (internal role flow_qa): independent end-to-end verifier; MUST differ from tooling.deliver in BOTH effective harness and model (validator ERROR). Writes ONLY inside write_allowlist (post-hoc fail-closed guard per QA round); never edits functional code.",
+          "allOf": [
+            {"$ref": "#/$defs/agent_tooling"},
+            {
+              "type": "object",
+              "required": ["write_allowlist", "do_not_touch"],
+              "properties": {
+                "write_allowlist": {
+                  "type": "array",
+                  "items": {"type": "string", "minLength": 1},
+                  "minItems": 1,
+                  "description": "Globs QA MAY write under (e.g. e2e/**, docs/qa-reports/**). REQUIRED + non-empty: without it the engine refuses to spawn QA (PLAN §4.4). '**' / a repo-root glob is rejected (that is no allowlist), and no entry may semantically intersect qa.do_not_touch, the flow artifact surfaces, or a quickfix protected surface (charter_validator, complete glob intersection)."
+                },
+                "do_not_touch": {
+                  "type": "array",
+                  "items": {"type": "string", "minLength": 1},
+                  "minItems": 1,
+                  "description": "REQUIRED + non-empty (Codex G1-R2 P0-1): the charter's DECLARED functional-code protected surface, on top of the engine's own protected surfaces (signed PLAN, ledger, signoff, state dirs). It MUST cover the product's functional source roots — e.g. src/**, app/**, lib/** as applicable — so the QA write-allowlist can never be aimed at functional code: a flow charter that declares no functional surface does not validate, and the validator rejects any allowlist entry whose glob language intersects an entry here. The engine passes this list into the runtime QA round guard (ProtectedSurfaces) so runtime enforcement matches this declaration."
+                },
+                "loop": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "max_rounds": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 3,
+                      "default": 3,
+                      "description": "QA round cap (PLAN §2 decision 3). Round > cap with open blocking findings ⇒ the qa_round_cap_exceeded MANDATORY_CHECKPOINT (human). Hard-bounded 1..3."
+                    }
+                  }
+                },
+                "sandbox": {"type": "string", "enum": ["workspace_write", "read_only"], "default": "workspace_write"}
+              }
+            }
+          ]
+        },
         "dev": {
           "allOf": [
             {"$ref": "#/$defs/agent_tooling"},
@@ -409,6 +482,52 @@
       }
     }
   },
+  "allOf": [
+    {
+      "description": "Orchestration-mode discriminator (PLAN §5.3, R1 fix + R2 P1-2/P1-3): the if-branch MUST carry required:[orchestration_mode] — JSON Schema 'properties' is vacuously true for an ABSENT property, so without it every legacy (mode-less) charter would fall into the flow branch. then = flow (requires the 5 flow tooling keys incl. eval — the deliver/triage eval gates depend on tooling.eval.cmd — and forbids legacy-only keys; approved_scope requirements are lifted: the signed PLAN is flow's sole scope authority). else = delivery (the EXACT pre-flow contract: 6 legacy tooling keys required, approved_scope triple required, flow-only keys forbidden — every existing charter validates byte-identically).",
+      "if": {
+        "required": ["orchestration_mode"],
+        "properties": {"orchestration_mode": {"const": "flow"}}
+      },
+      "then": {
+        "properties": {
+          "tooling": {
+            "required": ["plan", "plan_review", "deliver", "qa", "eval"],
+            "not": {
+              "anyOf": [
+                {"required": ["research"]},
+                {"required": ["dev"]},
+                {"required": ["review"]},
+                {"required": ["acceptance"]},
+                {"required": ["e2e"]}
+              ]
+            }
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "tooling": {
+            "required": ["research", "deliver", "dev", "review", "eval", "acceptance"],
+            "not": {
+              "anyOf": [
+                {"required": ["plan"]},
+                {"required": ["plan_review"]},
+                {"required": ["qa"]}
+              ]
+            }
+          },
+          "autonomy": {
+            "properties": {
+              "approved_scope": {
+                "required": ["subsprint_sequence", "layers_allowed", "modules_in_scope"]
+              }
+            }
+          }
+        }
+      }
+    }
+  ],
   "$defs": {
     "agent_tooling": {
       "type": "object",

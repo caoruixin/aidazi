@@ -55,7 +55,16 @@
     "delivery_mode": {
       "type": ["string", "null"],
       "enum": ["single_milestone", "campaign", null],
-      "description": "Optional execution topology relevant to this intent. single_milestone uses charter.yaml as the active execution source; campaign uses campaign-plan.json."
+      "description": "Optional execution topology relevant to this intent (LEGACY chain only). single_milestone uses charter.yaml as the active execution source; campaign uses campaign-plan.json. Mode is NOT topology: a flow intent sets orchestration_mode: flow and leaves this null."
+    },
+    "orchestration_mode": {
+      "type": ["string", "null"],
+      "enum": ["delivery", "flow", null],
+      "description": "Optional orchestration mode relevant to this intent. flow routes through the flow engine CLI (engine-kit/flow/cli.py — dispatch/resume/decision/signing); absent/null/delivery routes the legacy 5-role chain. Distinct from delivery_mode (topology)."
+    },
+    "flow_id": {
+      "type": ["string", "null"],
+      "description": "The flow run this intent targets when orchestration_mode is flow (locates .orchestrator/flow/<flow_id>/); null otherwise."
     },
     "roadmap_mutation_ref": {
       "type": ["string", "null"],
@@ -68,7 +77,8 @@
     },
     "requires_role": {
       "type": "string",
-      "enum": ["research", "deliver", "dev", "review", "acceptance", "none"]
+      "enum": ["research", "deliver", "dev", "review", "acceptance", "flow_plan", "flow_plan_review", "flow_deliver", "flow_qa", "none"],
+      "description": "Role the routed action activates. The flow_* values are the flow-mode internal roles (only meaningful with orchestration_mode: flow — flow roles are spawned ONLY by the flow engine, so a flow intent normally routes the flow CLI rather than a role session)."
     },
     "needs_human_clarification": {
       "type": "boolean"

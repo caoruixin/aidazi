@@ -57,6 +57,32 @@ models:
     calibratable: true
     notes: "Codex harness is provider-locked to OpenAI; cost may be subscription-billed (null). Model availability is ACCOUNT-TYPE dependent: a ChatGPT-subscription Codex account serves general models (e.g. gpt-5.5, verified 2026-06-17) and REJECTS gpt-5-codex (HTTP 400); an API-key Codex account can use gpt-5-codex. Confirm via the onboarding Facet A preflight."
 
+  openai-gpt56-sol-review:
+    provider: openai
+    model: gpt-5.6-sol
+    context_window: 256000
+    tool_use: true
+    structured_output_tier: high
+    reasoning_tier: high
+    endpoint_kind: native
+    harness_compat: [codex, headless]
+    cost: { currency: USD, input_per_mtok: null, output_per_mtok: null }
+    calibratable: true
+    notes: "Flow-mode plan_review default (templates/flow/mission-charter.flow.yaml; flow-orchestration PLAN §5.4) — adversarial read-only plan reviewer on the codex harness. Cost may be subscription-billed (null). Tiers/context illustrative — adopter-tunable; confirm availability with your Codex account type."
+
+  openai-gpt56-terra-qa:
+    provider: openai
+    model: gpt-5.6-terra
+    context_window: 256000
+    tool_use: true
+    structured_output_tier: high
+    reasoning_tier: high
+    endpoint_kind: native
+    harness_compat: [codex, headless]
+    cost: { currency: USD, input_per_mtok: null, output_per_mtok: null }
+    calibratable: true
+    notes: "Flow-mode qa default (templates/flow/mission-charter.flow.yaml; flow-orchestration PLAN §5.4) — independent workspace_write QA on the codex harness, model-distinct from the flow deliver author. Cost may be subscription-billed (null). Tiers/context illustrative — adopter-tunable."
+
   deepseek-chat-api:
     provider: deepseek
     model: deepseek-v4-pro

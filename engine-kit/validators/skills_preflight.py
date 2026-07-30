@@ -363,13 +363,21 @@ def check_lock_integrity(framework_root: str) -> list:
     return out
 
 
-#: The charter tooling keys that route a role (mirrors run_loop._roles_in_charter).
+#: The charter tooling keys that route a role, PER MODE (flow PLAN §5.3-bis).
+#: Delivery mirrors run_loop._roles_in_charter (the pre-flow tuple, unchanged);
+#: flow is DERIVED from the effective_role_config descriptor registry (the single
+#: source of truth), so the preflight routes exactly the flow surface.
 _CHARTER_ROLES = ("research", "deliver", "dev", "review", "acceptance")
+_FLOW_CHARTER_ROLES = tuple(effective_roles.FLOW_ROLE_BY_CHARTER_KEY)
 
 
 def _routed_roles(charter: Optional[dict]) -> list:
     tooling = (charter or {}).get("tooling") or {}
-    return [r for r in _CHARTER_ROLES if r in tooling]
+    keys = (_FLOW_CHARTER_ROLES
+            if effective_roles.charter_orchestration_mode(charter or {})
+            == effective_roles.ORCHESTRATION_MODE_FLOW
+            else _CHARTER_ROLES)
+    return [r for r in keys if r in tooling]
 
 
 def check_required_skills(charter: Optional[dict], framework_root: str,

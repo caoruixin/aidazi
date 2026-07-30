@@ -1,0 +1,2 @@
+[WARN ] calibration_skills_corollary: tooling.acceptance.skills present while judge_calibration.status is 'calibrated'; any change to the skill set invalidates calibration (Constitution §3.4 invariant #6 / §3.6). Confirm the calibration run covered exactly this skill set, else re-calibrate @ tooling.acceptance.judge_calibration.status
+0 error(s), 1 warning(s).

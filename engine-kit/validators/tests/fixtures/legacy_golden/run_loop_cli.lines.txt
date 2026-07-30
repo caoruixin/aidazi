@@ -1,0 +1,4 @@
+exit_code: 0
+state trace    : idle -> dev_pending -> gate_pending -> review_pending -> close_pending -> advance
+final state    : advance  (clean=True)
+spawn count    : 3  (fix rounds: 0)

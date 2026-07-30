@@ -1,0 +1,2 @@
+charter_validator: OK — structurally valid, no semantic violations.
+0 error(s), 0 warning(s).

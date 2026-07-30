@@ -1,0 +1,1239 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aidazi.framework/schemas/flow/flow-state.schema.json",
+  "title": "Flow engine state (flow-orchestration PLAN §4.1/§4.2)",
+  "description": "Persisted state of ONE flow run (engine-kit/flow/state.py; atomic tmp+os.replace). The 10-state machine: idle → plan_pending ↔ plan_review_pending → plan_signoff_pending → deliver_pending → qa_pending ↔ triage_fix_pending → ship_signoff_pending → done, any state → halted. Every workspace baseline/fingerprint is the head_oid+symbolic_ref pair PLUS index/tracked/untracked content-hash components (R3 P0-2: an OID-only compare is spoofable by detach / a same-OID branch switch). The DecisionJournal (three phases: validated → applied → consumed) and per-external-effect effect journal entries (R3 P0-4) live INSIDE this document so they persist atomically with the state transition.",
+  "type": "object",
+  "required": [
+    "schema",
+    "flow_id",
+    "orchestration_mode",
+    "state",
+    "plan_round",
+    "qa_round",
+    "spawn_count",
+    "requirement_snapshot",
+    "charter_hash",
+    "decision_journal",
+    "updated_at"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {
+      "const": "flow-state@1"
+    },
+    "flow_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"
+    },
+    "orchestration_mode": {
+      "const": "flow",
+      "description": "Double-sided resume guard: run(resume=True) refuses mode≠flow (PLAN §4.2)."
+    },
+    "state": {
+      "type": "string",
+      "enum": [
+        "idle",
+        "plan_pending",
+        "plan_review_pending",
+        "plan_signoff_pending",
+        "deliver_pending",
+        "qa_pending",
+        "triage_fix_pending",
+        "ship_signoff_pending",
+        "done",
+        "halted"
+      ]
+    },
+    "plan_round": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "qa_round": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "spawn_count": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Bumped + persisted BEFORE each spawn (with the InFlightOp) so a crash mid-spawn is visible on resume."
+    },
+    "eval_retry_used": {
+      "type": "boolean",
+      "default": false,
+      "description": "The single in-envelope eval-gate re-spawn (deliver + triage share the semantics: one retry, then deliver_gate_hard_fail)."
+    },
+    "requirement_snapshot": {
+      "type": "object",
+      "required": [
+        "path",
+        "sha256"
+      ],
+      "additionalProperties": false,
+      "description": "Fresh-start ingestion: the requirement doc snapshotted into the run home; all later projections/hashes use ONLY the snapshot (mid-run edits to the source file never change the running authority).",
+      "properties": {
+        "path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "sha256": {
+          "$ref": "#/$defs/sha256"
+        }
+      }
+    },
+    "charter_hash": {
+      "$ref": "#/$defs/sha256"
+    },
+    "plan_doc": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "The engine-written PLAN document identity (the plan agent only RETURNS plan_markdown; the ENGINE writes docs/plans/<flow_id>/PLAN.md + PLAN.vN.md history). `files` is the exact engine-materialized file manifest (repo-relative path → sha256, accumulated across plan rounds — verification C-P1-2): the deliver-entry audit commit commits EXACTLY this set with every sha re-verified; any other path under the plan dir is foreign dirt and hard-fails, never absorbed into an engine-signed commit.",
+      "properties": {
+        "path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "sha256": {
+          "$ref": "#/$defs/sha256"
+        },
+        "version": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "files": {
+          "type": "object",
+          "minProperties": 1,
+          "additionalProperties": {
+            "$ref": "#/$defs/sha256"
+          }
+        }
+      }
+    },
+    "skill_grant": {
+      "type": "object",
+      "required": [
+        "requested",
+        "accepted",
+        "rejected"
+      ],
+      "additionalProperties": false,
+      "description": "Cluster B skill self-selection record (PLAN §4.4): plan-verdict requested_skills validated against the CLOSED catalog + role compatibility (cap 4, fail-closed). Cumulative across plan rounds; rejected ids carry the rejection reason and are surfaced in the next plan prompt footer. Accepted grants mount to plan/deliver/triage via a deep-copied charter overlay — NEVER to qa (independence).",
+      "properties": {
+        "requested": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "accepted": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "rejected": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "id",
+              "reason"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "id": {
+                "type": "string",
+                "minLength": 1
+              },
+              "reason": {
+                "type": "string",
+                "minLength": 1
+              }
+            }
+          }
+        }
+      }
+    },
+    "plan_loop": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Cluster B plan↔plan-review loop bookkeeping (PLAN §4.2): the dry-stop accumulator (loop_controller rounds_since_new_finding), the nonconvergence ARMED WINDOW (window_baseline_round = completed review rounds at the last (re)arm; window_budget = review rounds granted before the plan_review_nonconvergence trigger fires — charter default 8, reset by rearm/re_scope), one-shot re_scope human guidance, and the latest plan-review verdict transcript ref projected into the next plan revision.",
+      "properties": {
+        "rounds_since_new_finding": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "reviews_committed": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Committed review-round counter — moves atomically with each review transition; ledger rounds past it are an uncommitted fold from a crashed step (rewound on re-entry), rounds at it are committed history a rearm re-entry keeps."
+        },
+        "window_baseline_round": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "window_budget": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "re_scope_guidance": {
+          "type": "string"
+        },
+        "last_review_verdict": {
+          "type": "object",
+          "required": [
+            "path",
+            "sha256"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "path": {
+              "type": "string",
+              "minLength": 1
+            },
+            "sha256": {
+              "$ref": "#/$defs/sha256"
+            }
+          }
+        }
+      }
+    },
+    "qa_loop": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Cluster D QA↔triage loop bookkeeping (PLAN §4.2 qa_pending/triage_fix_pending). state.qa_round is the COMMITTED QA-round counter (ledger qa rounds past it are an uncommitted fold from a crashed step, rewound on re-entry); this object carries the dry-stop accumulator, human round grants (qa_round_cap_exceeded → grant_rounds, justification recorded), the per-round triage eval-retry latch (round-scoped so a crash can never mint a second in-envelope retry and a NEW round always gets its own single retry), the last consumed QA verdict ref (the triage prompt authority), and the QUARANTINED verdict ref while a qa_allowlist_violation pause is open (stored under rounds/qa/, NOT triaged; released to the normal consume path only after extend_allowlist re-runs the guard clean, discarded on revert_and_resume).",
+      "properties": {
+        "rounds_since_new_finding": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "granted_rounds": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Cumulative extra QA rounds granted by qa_round_cap_exceeded grant_rounds decisions; effective cap = charter tooling.qa.loop.max_rounds + granted_rounds."
+        },
+        "grants": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["additional_rounds", "rationale"],
+            "additionalProperties": false,
+            "properties": {
+              "additional_rounds": {"type": "integer", "minimum": 1},
+              "rationale": {"type": "string", "minLength": 1}
+            }
+          },
+          "description": "The over-cap discipline: every grant's written justification, state-visible (the full decision is also journaled + audited)."
+        },
+        "triage_eval_retry_round": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "The QA round whose triage eval gate burned its single retry (persisted BEFORE the retry spawn — crash-safe; a different round is a fresh gate with a fresh single retry)."
+        },
+        "last_qa_verdict": {
+          "type": "object",
+          "required": ["path", "sha256", "round"],
+          "additionalProperties": false,
+          "properties": {
+            "path": {"type": "string", "minLength": 1},
+            "sha256": {"$ref": "#/$defs/sha256"},
+            "round": {"type": "integer", "minimum": 1}
+          }
+        },
+        "baseline_exempt_paths": {
+          "type": "object",
+          "additionalProperties": {"$ref": "#/$defs/sha256"},
+          "description": "The QA-allowlisted UNTRACKED artifacts (path → content sha) present when the current qa_round_baseline was captured — the exempt-path inventory that makes a revert_and_resume back to that baseline REPRODUCIBLE (the revert executor preserves exactly these untracked paths and deletes the rest; without the inventory any round-≥2 baseline whose fingerprint hashes exempt artifacts would be an unreachable revert target). Refreshed on every capture; verification authority stays the chassis post-effect fingerprint check."
+        },
+        "quarantined_verdict": {
+          "type": "object",
+          "required": ["path", "sha256", "round", "workspace"],
+          "additionalProperties": false,
+          "properties": {
+            "path": {"type": "string", "minLength": 1},
+            "sha256": {"$ref": "#/$defs/sha256"},
+            "round": {"type": "integer", "minimum": 1},
+            "workspace": {
+              "$ref": "#/$defs/workspace_fingerprint",
+              "description": "The FULL workspace fingerprint at quarantine time (the epoch stamp): a quarantined verdict is reconsumable ONLY while the workspace still matches it exactly — after ANY workspace move (a revert, however it was applied, incl. across a crash) the verdict's observations are stale and it is DISCARDED; the round re-runs with a fresh QA spawn."
+            }
+          }
+        }
+      }
+    },
+    "pre_deliver_baseline": {
+      "$ref": "#/$defs/workspace_fingerprint"
+    },
+    "qa_round_baseline": {
+      "$ref": "#/$defs/workspace_fingerprint"
+    },
+    "signoff_ref": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "Path of the flow-plan-signoff document (schemas/flow/flow-plan-signoff.schema.json); null before plan signoff."
+    },
+    "in_flight_op": {
+      "oneOf": [
+        {
+          "type": "null"
+        },
+        {
+          "$ref": "#/$defs/in_flight_op"
+        }
+      ],
+      "description": "Non-null between 'persist before spawn' and 'spawn result consumed'. On resume: read-only roles re-spawn; mutating roles re-derive the fingerprint and ANY component mismatch escalates to the inflight_recovery checkpoint (PLAN §4.2 Resume)."
+    },
+    "decision_journal": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/decision_journal_entry"
+      },
+      "description": "Three-phase, crash-safe human-decision ingestion (R2 P0-5 / R3 P0-4). Appended-to only; persisted atomically with the state."
+    },
+    "engine_effects": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/effect_journal_entry"
+      },
+      "description": "ENGINE-initiated external effects that belong to no human decision (Cluster C: the deliver-entry PLAN audit commit — R3 P0-5). Same intent → execute → verify → done discipline and crash reconciliation as decision effect journals: an intent entry whose workspace still matches its pre-fingerprint is REDONE, one whose effect verifiably landed is marked done (skip), anything else escalates to inflight_recovery. Conditionally emitted (absent == empty; additive to the G1 contract)."
+    },
+    "halt": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "additionalProperties": false,
+      "description": "Set when state=halted: the fired checkpoint + where a resume re-enters.",
+      "properties": {
+        "checkpoint_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "checkpoint_digest": {
+          "$ref": "#/$defs/sha256"
+        },
+        "checkpoint_path": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string"
+        },
+        "halt_resume_state": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "checkpoint_id",
+        "checkpoint_digest",
+        "halt_resume_state"
+      ]
+    },
+    "budget": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "wall_clock_started_at": {
+          "type": "string"
+        },
+        "usd_spent": {
+          "type": "number",
+          "minimum": 0
+        },
+        "fix_rounds_used": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "audit_chain_head": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "Last audit-event hash; resume validates the chain head (PLAN §4.2)."
+    },
+    "updated_at": {
+      "type": "string",
+      "minLength": 1
+    }
+  },
+  "$defs": {
+    "sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "workspace_fingerprint": {
+      "type": "object",
+      "required": [
+        "head_oid",
+        "symbolic_ref",
+        "index_hash",
+        "tracked_hash",
+        "untracked_hash"
+      ],
+      "additionalProperties": false,
+      "description": "R3 P0-2 unified baseline/fingerprint: head_oid + symbolic_ref pair (detached HEAD and ref changes are REJECTED even at the same OID) + content-hash components over the index, tracked modifications, and untracked paths (R2 P0-2: HEAD-only would mistake a dirty half-finished tree for untouched).",
+      "properties": {
+        "head_oid": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$"
+        },
+        "symbolic_ref": {
+          "type": "string",
+          "minLength": 1,
+          "description": "e.g. refs/heads/feat-x; a detached HEAD is recorded as the literal 'DETACHED' and always fails fingerprint assertion."
+        },
+        "index_hash": {
+          "$ref": "#/$defs/sha256"
+        },
+        "tracked_hash": {
+          "$ref": "#/$defs/sha256"
+        },
+        "untracked_hash": {
+          "$ref": "#/$defs/sha256"
+        }
+      }
+    },
+    "in_flight_op": {
+      "type": "object",
+      "required": [
+        "attempt_id",
+        "role",
+        "pre_spawn_fingerprint",
+        "started_at"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "attempt_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "role": {
+          "type": "string",
+          "enum": [
+            "plan",
+            "plan_review",
+            "deliver",
+            "qa",
+            "triage"
+          ]
+        },
+        "pre_spawn_fingerprint": {
+          "$ref": "#/$defs/workspace_fingerprint"
+        },
+        "started_at": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "effect_journal_entry": {
+      "type": "object",
+      "required": [
+        "idempotency_key",
+        "action_kind",
+        "payload",
+        "pre_fingerprint",
+        "status"
+      ],
+      "additionalProperties": false,
+      "description": "R3 P0-4: one EXTERNAL effect (git/filesystem/audit) of an applied decision or engine commit. Order: record intent → execute → verify post fingerprint → commit the state transition. DISCRIMINATED by status (Codex G1-R1 P0-3): 'intent' may carry post_fingerprint: null (not yet executed); 'done' REQUIRES a full post fingerprint (a done effect without its verified post state is a corrupt journal — schema-rejected, never reconciled around). Resume reconciles by idempotency_key + fingerprints: not-done → redo, done → skip, half-done → inflight_recovery.",
+      "properties": {
+        "idempotency_key": {
+          "type": "string",
+          "minLength": 1
+        },
+        "action_kind": {
+          "type": "string",
+          "minLength": 1
+        },
+        "payload": {
+          "type": "object"
+        },
+        "pre_fingerprint": {
+          "$ref": "#/$defs/workspace_fingerprint"
+        },
+        "post_fingerprint": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/workspace_fingerprint"
+            }
+          ]
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "intent",
+            "done"
+          ]
+        }
+      },
+      "if": {
+        "properties": {
+          "status": {
+            "const": "done"
+          }
+        },
+        "required": [
+          "status"
+        ]
+      },
+      "then": {
+        "required": [
+          "post_fingerprint"
+        ],
+        "properties": {
+          "post_fingerprint": {
+            "$ref": "#/$defs/workspace_fingerprint"
+          }
+        }
+      }
+    },
+    "decision_journal_entry": {
+      "type": "object",
+      "required": [
+        "decision_digest",
+        "checkpoint_id",
+        "checkpoint_digest",
+        "phase",
+        "decision"
+      ],
+      "additionalProperties": false,
+      "description": "Phases: validated (digest checked; full decision content journaled + audited) → applied (the state transition and the decision take effect in the SAME atomic state persist; external effects covered by effect_journal) → consumed (the decision file moved to checkpoints/consumed/ — cleanup only, idempotently redoable).",
+      "properties": {
+        "decision_digest": {
+          "$ref": "#/$defs/sha256"
+        },
+        "checkpoint_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "checkpoint_digest": {
+          "$ref": "#/$defs/sha256"
+        },
+        "phase": {
+          "type": "string",
+          "enum": [
+            "validated",
+            "applied",
+            "consumed"
+          ]
+        },
+        "decision": {
+          "$ref": "#/$defs/checkpoint_decision"
+        },
+        "effect_journal": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/effect_journal_entry"
+          }
+        }
+      }
+    },
+    "checkpoint_decision": {
+      "type": "object",
+      "required": [
+        "schema",
+        "flow_id",
+        "checkpoint_id",
+        "checkpoint_digest",
+        "decision_digest",
+        "action",
+        "signer",
+        "signed_at"
+      ],
+      "additionalProperties": false,
+      "description": "EMBEDDED FULL mirror of flow-checkpoint-decision (Codex G1-R1 P0-3 + G1-R2 P0-2): the complete canonical shape — required set, closed checkpoint-id enum, the discriminated per-kind action oneOf (each variant closed), AND the checkpoint->allowed-kind allOf bindings — copied VERBATIM (no cross-file $ref exists in this repo's schema loading, so mirroring + a full structural-equality drift guard is the mechanism: the test canonicalizes both subtrees via project_schema.strip_annotations and requires exact equality, and an acceptance-equivalence test drives both validators over the same decision fixtures). A journal can therefore never persist a decision the canonical ingestion schema would reject.",
+      "properties": {
+        "schema": {
+          "const": "flow-checkpoint-decision@1"
+        },
+        "flow_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"
+        },
+        "checkpoint_id": {
+          "type": "string",
+          "enum": [
+            "mission_start",
+            "plan_review_nonconvergence",
+            "plan_signoff",
+            "scope_deviation",
+            "forbidden_list_redline",
+            "deliver_gate_hard_fail",
+            "qa_triage_deadlock",
+            "qa_round_cap_exceeded",
+            "flow_ship_signoff",
+            "inflight_recovery",
+            "qa_allowlist_violation"
+          ],
+          "description": "The 9 flow MANDATORY_CHECKPOINTS + the ENGINE-RUNTIME checkpoints (inflight_recovery, qa_allowlist_violation — fired by the engine, not charter-declared; PLAN §5.2). plan_signoff itself is SIGNED via --sign-plan (flow-plan-signoff.schema.json); a decision file at that gate can only abort."
+        },
+        "checkpoint_digest": {
+          "$ref": "#/$defs/sha256",
+          "description": "The fired checkpoint INSTANCE digest (from the checkpoint markdown / state.halt) — binds the decision to exactly one pause."
+        },
+        "decision_digest": {
+          "$ref": "#/$defs/sha256"
+        },
+        "action": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/act_proceed"
+            },
+            {
+              "$ref": "#/$defs/act_abort"
+            },
+            {
+              "$ref": "#/$defs/act_rearm"
+            },
+            {
+              "$ref": "#/$defs/act_re_scope"
+            },
+            {
+              "$ref": "#/$defs/act_retry"
+            },
+            {
+              "$ref": "#/$defs/act_respawn"
+            },
+            {
+              "$ref": "#/$defs/act_revert_and_resume"
+            },
+            {
+              "$ref": "#/$defs/act_extend_allowlist"
+            },
+            {
+              "$ref": "#/$defs/act_extend_scope"
+            },
+            {
+              "$ref": "#/$defs/act_grant_rounds"
+            },
+            {
+              "$ref": "#/$defs/act_arbitrate"
+            },
+            {
+              "$ref": "#/$defs/act_ship"
+            },
+            {
+              "$ref": "#/$defs/act_no_ship"
+            }
+          ]
+        },
+        "signer": {
+          "type": "string",
+          "minLength": 1
+        },
+        "signed_at": {
+          "type": "string",
+          "minLength": 1
+        },
+        "note": {
+          "type": "string",
+          "description": "Optional free-text rationale (audited)."
+        }
+      },
+      "allOf": [
+        {
+          "description": "Per-checkpoint allowed action kinds (fail-closed: an unlisted pairing is schema-invalid). Canonical map: process/flow-loop.md §4.3.",
+          "if": {
+            "properties": {
+              "checkpoint_id": {
+                "const": "mission_start"
+              }
+            },
+            "required": [
+              "checkpoint_id"
+            ]
+          },
+          "then": {
+            "properties": {
+              "action": {
+                "properties": {
+                  "kind": {
+                    "enum": [
+                      "proceed",
+                      "abort"
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "checkpoint_id": {
+                "const": "plan_review_nonconvergence"
+              }
+            },
+            "required": [
+              "checkpoint_id"
+            ]
+          },
+          "then": {
+            "properties": {
+              "action": {
+                "properties": {
+                  "kind": {
+                    "enum": [
+                      "rearm",
+                      "re_scope",
+                      "abort"
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "checkpoint_id": {
+                "const": "plan_signoff"
+              }
+            },
+            "required": [
+              "checkpoint_id"
+            ]
+          },
+          "then": {
+            "properties": {
+              "action": {
+                "properties": {
+                  "kind": {
+                    "enum": [
+                      "abort"
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "checkpoint_id": {
+                "const": "scope_deviation"
+              }
+            },
+            "required": [
+              "checkpoint_id"
+            ]
+          },
+          "then": {
+            "properties": {
+              "action": {
+                "properties": {
+                  "kind": {
+                    "enum": [
+                      "revert_and_resume",
+                      "extend_scope",
+                      "abort"
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "checkpoint_id": {
+                "const": "forbidden_list_redline"
+              }
+            },
+            "required": [
+              "checkpoint_id"
+            ]
+          },
+          "then": {
+            "properties": {
+              "action": {
+                "properties": {
+                  "kind": {
+                    "enum": [
+                      "revert_and_resume",
+                      "abort"
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "checkpoint_id": {
+                "const": "deliver_gate_hard_fail"
+              }
+            },
+            "required": [
+              "checkpoint_id"
+            ]
+          },
+          "then": {
+            "properties": {
+              "action": {
+                "properties": {
+                  "kind": {
+                    "enum": [
+                      "retry",
+                      "re_scope",
+                      "abort"
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "checkpoint_id": {
+                "const": "qa_triage_deadlock"
+              }
+            },
+            "required": [
+              "checkpoint_id"
+            ]
+          },
+          "then": {
+            "properties": {
+              "action": {
+                "properties": {
+                  "kind": {
+                    "enum": [
+                      "arbitrate",
+                      "abort"
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "checkpoint_id": {
+                "const": "qa_round_cap_exceeded"
+              }
+            },
+            "required": [
+              "checkpoint_id"
+            ]
+          },
+          "then": {
+            "properties": {
+              "action": {
+                "properties": {
+                  "kind": {
+                    "enum": [
+                      "grant_rounds",
+                      "abort"
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "checkpoint_id": {
+                "const": "flow_ship_signoff"
+              }
+            },
+            "required": [
+              "checkpoint_id"
+            ]
+          },
+          "then": {
+            "properties": {
+              "action": {
+                "properties": {
+                  "kind": {
+                    "enum": [
+                      "ship",
+                      "no_ship"
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "checkpoint_id": {
+                "const": "inflight_recovery"
+              }
+            },
+            "required": [
+              "checkpoint_id"
+            ]
+          },
+          "then": {
+            "properties": {
+              "action": {
+                "properties": {
+                  "kind": {
+                    "enum": [
+                      "respawn",
+                      "revert_and_resume",
+                      "abort"
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "checkpoint_id": {
+                "const": "qa_allowlist_violation"
+              }
+            },
+            "required": [
+              "checkpoint_id"
+            ]
+          },
+          "then": {
+            "properties": {
+              "action": {
+                "properties": {
+                  "kind": {
+                    "enum": [
+                      "revert_and_resume",
+                      "extend_allowlist",
+                      "abort"
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    "act_proceed": {
+      "type": "object",
+      "required": [
+        "kind"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "const": "proceed"
+        }
+      }
+    },
+    "act_abort": {
+      "type": "object",
+      "required": [
+        "kind",
+        "rationale"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "const": "abort"
+        },
+        "rationale": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "act_rearm": {
+      "type": "object",
+      "required": [
+        "kind",
+        "additional_reviews"
+      ],
+      "additionalProperties": false,
+      "description": "plan_review_nonconvergence: re-arm the review loop for N more rounds.",
+      "properties": {
+        "kind": {
+          "const": "rearm"
+        },
+        "additional_reviews": {
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    },
+    "act_re_scope": {
+      "type": "object",
+      "required": [
+        "kind",
+        "rationale"
+      ],
+      "additionalProperties": false,
+      "description": "Send the flow back to plan_pending with a human-stated scope correction.",
+      "properties": {
+        "kind": {
+          "const": "re_scope"
+        },
+        "rationale": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "act_retry": {
+      "type": "object",
+      "required": [
+        "kind"
+      ],
+      "additionalProperties": false,
+      "description": "deliver_gate_hard_fail: one more human-authorized deliver/eval attempt (e.g. after an environment fix).",
+      "properties": {
+        "kind": {
+          "const": "retry"
+        }
+      }
+    },
+    "act_respawn": {
+      "type": "object",
+      "required": [
+        "kind"
+      ],
+      "additionalProperties": false,
+      "description": "inflight_recovery: the human confirms re-spawning the interrupted mutating role despite / after reviewing the fingerprint diff.",
+      "properties": {
+        "kind": {
+          "const": "respawn"
+        }
+      }
+    },
+    "act_revert_and_resume": {
+      "type": "object",
+      "required": [
+        "kind",
+        "target_fingerprint"
+      ],
+      "additionalProperties": false,
+      "description": "REQUIRES the full target workspace fingerprint (R3 变体: revert 必填目标指纹) — the engine reverts to exactly this state (effect-journaled) and resumes.",
+      "properties": {
+        "kind": {
+          "const": "revert_and_resume"
+        },
+        "target_fingerprint": {
+          "$ref": "#/$defs/workspace_fingerprint"
+        }
+      }
+    },
+    "act_extend_allowlist": {
+      "type": "object",
+      "required": [
+        "kind",
+        "allowlist_delta",
+        "rationale"
+      ],
+      "additionalProperties": false,
+      "description": "qa_allowlist_violation: extend the QA write allowlist. REQUIRES the delta content; applying it appends a signoff DELTA (kind allowlist_extension) whose content is the FULL post-change allowlist — invalidating any previously authored ship decision.",
+      "properties": {
+        "kind": {
+          "const": "extend_allowlist"
+        },
+        "allowlist_delta": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "minItems": 1
+        },
+        "rationale": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "act_extend_scope": {
+      "type": "object",
+      "required": [
+        "kind",
+        "scope_delta",
+        "rationale"
+      ],
+      "additionalProperties": false,
+      "description": "scope_deviation: accept the deviation by amending the scope envelope (appends a signoff DELTA, kind scope_amendment).",
+      "properties": {
+        "kind": {
+          "const": "extend_scope"
+        },
+        "scope_delta": {
+          "type": "object",
+          "additionalProperties": false,
+          "minProperties": 1,
+          "properties": {
+            "do_not_touch_remove": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              },
+              "minItems": 1
+            }
+          }
+        },
+        "rationale": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "act_grant_rounds": {
+      "type": "object",
+      "required": [
+        "kind",
+        "additional_rounds",
+        "rationale"
+      ],
+      "additionalProperties": false,
+      "description": "qa_round_cap_exceeded: written-rationale extension of the QA loop (the over-cap discipline).",
+      "properties": {
+        "kind": {
+          "const": "grant_rounds"
+        },
+        "additional_rounds": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 3
+        },
+        "rationale": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "act_arbitrate": {
+      "type": "object",
+      "required": [
+        "kind",
+        "resolutions"
+      ],
+      "additionalProperties": false,
+      "description": "qa_triage_deadlock: the human arbitrates each contested finding.",
+      "properties": {
+        "kind": {
+          "const": "arbitrate"
+        },
+        "resolutions": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "required": [
+              "finding_id",
+              "resolution",
+              "rationale"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "finding_id": {
+                "type": "string",
+                "minLength": 1
+              },
+              "resolution": {
+                "type": "string",
+                "enum": [
+                  "fix_required",
+                  "rejection_upheld"
+                ]
+              },
+              "rationale": {
+                "type": "string",
+                "minLength": 1
+              }
+            }
+          }
+        }
+      }
+    },
+    "act_ship": {
+      "type": "object",
+      "required": [
+        "kind",
+        "effective_signoff_digest",
+        "final_head",
+        "plan_sha",
+        "ledger_digest",
+        "results_sha"
+      ],
+      "additionalProperties": false,
+      "description": "flow_ship_signoff SHIP variant (R3 P0-3): binds the AUTHORITY CHAIN HEAD (effective_signoff_digest) + the exact final workspace head {oid, ref} + the plan / round-ledger / RESULTS document hashes. Any signoff delta appended after this decision was authored changes the chain head ⇒ the decision no longer matches ⇒ refused (replay-proof).",
+      "properties": {
+        "kind": {
+          "const": "ship"
+        },
+        "effective_signoff_digest": {
+          "$ref": "#/$defs/sha256"
+        },
+        "final_head": {
+          "type": "object",
+          "required": [
+            "oid",
+            "ref"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "oid": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$"
+            },
+            "ref": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        },
+        "plan_sha": {
+          "$ref": "#/$defs/sha256"
+        },
+        "ledger_digest": {
+          "$ref": "#/$defs/sha256"
+        },
+        "results_sha": {
+          "$ref": "#/$defs/sha256"
+        }
+      }
+    },
+    "act_no_ship": {
+      "type": "object",
+      "required": [
+        "kind",
+        "rationale"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "const": "no_ship"
+        },
+        "rationale": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    }
+  }
+}

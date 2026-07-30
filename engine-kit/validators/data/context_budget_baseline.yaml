@@ -3,51 +3,51 @@ bytes_per_token_est: 4
 drift_warn_fraction: 0.1
 entries:
 - by_purpose:
-    governance: 62277
-  est_tokens: 15569
+    governance: 66063
+  est_tokens: 16515
   files:
     governance/authoring-kernel.md: 12328
-    governance/constitution-core.md: 25355
+    governance/constitution-core.md: 29141
     governance/context_briefing.md: 24594
   key: governance-floor
   role: null
   task_kind: null
-  total_bytes: 62277
+  total_bytes: 66063
 - by_purpose:
     briefing: 30900
-    governance: 62277
-    role_card: 11767
-  est_tokens: 26236
+    governance: 66063
+    role_card: 13662
+  est_tokens: 27656
   files:
     governance/authoring-kernel.md: 12328
-    governance/constitution-core.md: 25355
+    governance/constitution-core.md: 29141
     governance/context_briefing.md: 24594
     process/agent-creation-prerequisites.md: 8739
     process/agent-design-elicitation.md: 8743
     process/domain-discovery-process.md: 7178
-    role-cards/research-agent.md: 11767
+    role-cards/research-agent.md: 13662
     schemas/research-brief.schema.json: 2215
     templates/compact-research-brief.md: 4025
   key: research
   role: research
   task_kind: null
-  total_bytes: 104944
+  total_bytes: 110625
 - by_purpose:
-    briefing: 90412
-    governance: 62277
-    role_card: 18787
-  est_tokens: 42869
+    briefing: 91766
+    governance: 66063
+    role_card: 22038
+  est_tokens: 44966
   files:
     governance/authoring-kernel.md: 12328
-    governance/constitution-core.md: 25355
+    governance/constitution-core.md: 29141
     governance/context_briefing.md: 24594
-    process/artifact-taxonomy.md: 12668
+    process/artifact-taxonomy.md: 14022
     process/common-detours-and-warnings-typeA.md: 9370
     process/milestone-framework.md: 9672
     process/post-deployment-iteration.md: 13623
     process/tech-architecture-decision-catalog.md: 7304
     process/typeA-runtime-architecture-skeleton.md: 12431
-    role-cards/deliver-agent.md: 18787
+    role-cards/deliver-agent.md: 22038
     templates/compact-dev-prompt.md: 7409
     templates/deliver-close-taxonomy.md: 8923
     templates/milestone-objective.md: 4981
@@ -55,46 +55,46 @@ entries:
   key: deliver
   role: deliver
   task_kind: null
-  total_bytes: 171476
+  total_bytes: 179867
 - by_purpose:
     briefing: 8923
-    governance: 62277
-    role_card: 18787
-  est_tokens: 22496
+    governance: 66063
+    role_card: 22038
+  est_tokens: 24256
   files:
     governance/authoring-kernel.md: 12328
-    governance/constitution-core.md: 25355
+    governance/constitution-core.md: 29141
     governance/context_briefing.md: 24594
-    role-cards/deliver-agent.md: 18787
+    role-cards/deliver-agent.md: 22038
     templates/deliver-close-taxonomy.md: 8923
   key: deliver:close
   role: deliver
   task_kind: close
-  total_bytes: 89987
+  total_bytes: 97024
 - by_purpose:
     briefing: 22004
-    governance: 62277
-    role_card: 11338
-  est_tokens: 23904
+    governance: 66063
+    role_card: 11939
+  est_tokens: 25001
   files:
     governance/authoring-kernel.md: 12328
-    governance/constitution-core.md: 25355
+    governance/constitution-core.md: 29141
     governance/context_briefing.md: 24594
     process/context-passing-efficiency.md: 8864
     process/prompt-artifact-rules.md: 13140
-    role-cards/dev-agent.md: 11338
+    role-cards/dev-agent.md: 11939
   key: dev
   role: dev
   task_kind: null
-  total_bytes: 95619
+  total_bytes: 100006
 - by_purpose:
     briefing: 9548
-    governance: 62277
+    governance: 66063
     role_card: 13333
-  est_tokens: 21289
+  est_tokens: 22236
   files:
     governance/authoring-kernel.md: 12328
-    governance/constitution-core.md: 25355
+    governance/constitution-core.md: 29141
     governance/context_briefing.md: 24594
     role-cards/code-reviewer-agent.md: 13333
     schemas/compact/review-verdict.compact.schema.json: 2535
@@ -102,23 +102,23 @@ entries:
   key: review
   role: review
   task_kind: null
-  total_bytes: 85158
+  total_bytes: 88944
 - by_purpose:
-    briefing: 11160
-    governance: 62277
+    briefing: 11758
+    governance: 66063
     role_card: 19544
-  est_tokens: 23245
+  est_tokens: 24341
   files:
     governance/authoring-kernel.md: 12328
-    governance/constitution-core.md: 25355
+    governance/constitution-core.md: 29141
     governance/context_briefing.md: 24594
     role-cards/acceptance-agent.md: 19544
-    schemas/compact/acceptance-verdict.compact.schema.json: 5643
+    schemas/compact/acceptance-verdict.compact.schema.json: 6241
     templates/compact-acceptance-prompt.md: 5517
   key: acceptance
   role: acceptance
   task_kind: null
-  total_bytes: 92981
+  total_bytes: 97365
 - by_purpose:
     skill_body: 10634
   est_tokens: 2658
@@ -256,5 +256,112 @@ entries:
   task_signals:
   - performance
   total_bytes: 14210
+- by_purpose:
+    briefing: 6859
+    governance: 66063
+    role_card: 6302
+  est_tokens: 19806
+  files:
+    governance/authoring-kernel.md: 12328
+    governance/constitution-core.md: 29141
+    governance/context_briefing.md: 24594
+    role-cards/flow/plan-agent.md: 6302
+    templates/flow/compact-plan-prompt.md: 3339
+    templates/flow/flow-plan-doc.md: 3520
+  key: flow_plan
+  role: flow_plan
+  task_kind: null
+  total_bytes: 79224
+- by_purpose:
+    briefing: 3038
+    governance: 66063
+    role_card: 5645
+  est_tokens: 18686
+  files:
+    governance/authoring-kernel.md: 12328
+    governance/constitution-core.md: 29141
+    governance/context_briefing.md: 24594
+    role-cards/flow/plan-review-agent.md: 5645
+    templates/flow/compact-plan-review-prompt.md: 3038
+  key: flow_plan_review
+  role: flow_plan_review
+  task_kind: null
+  total_bytes: 74746
+- by_purpose:
+    briefing: 4463
+    governance: 66063
+    role_card: 7086
+  est_tokens: 19403
+  files:
+    governance/authoring-kernel.md: 12328
+    governance/constitution-core.md: 29141
+    governance/context_briefing.md: 24594
+    role-cards/flow/flow-deliver-agent.md: 7086
+    templates/flow/compact-flow-deliver-prompt.md: 4463
+  key: flow_deliver
+  role: flow_deliver
+  task_kind: null
+  total_bytes: 77612
+- by_purpose:
+    briefing: 3872
+    governance: 66063
+    role_card: 6941
+  est_tokens: 19219
+  files:
+    governance/authoring-kernel.md: 12328
+    governance/constitution-core.md: 29141
+    governance/context_briefing.md: 24594
+    role-cards/flow/qa-agent.md: 6941
+    templates/flow/compact-qa-prompt.md: 3872
+  key: flow_qa
+  role: flow_qa
+  task_kind: null
+  total_bytes: 76876
+- by_purpose:
+    skill_body: 29464
+  est_tokens: 7366
+  files:
+    skills/vendored/architecture-decision-records/SKILL.md: 12730
+    skills/vendored/brainstorming/SKILL.md: 10634
+    skills/vendored/writing-plans/SKILL.md: 6100
+  key: skills:flow_plan
+  kind: skills
+  role: flow_plan
+  task_kind: null
+  task_signals: []
+  total_bytes: 29464
+- by_purpose:
+    skill_body: 13225
+  est_tokens: 3306
+  files:
+    skills/vendored/code-review-excellence/SKILL.md: 13225
+  key: skills:flow_plan_review
+  kind: skills
+  role: flow_plan_review
+  task_kind: null
+  task_signals: []
+  total_bytes: 13225
+- by_purpose:
+    skill_body: 9867
+  est_tokens: 2466
+  files:
+    skills/vendored/test-driven-development/SKILL.md: 9867
+  key: skills:flow_deliver
+  kind: skills
+  role: flow_deliver
+  task_kind: null
+  task_signals: []
+  total_bytes: 9867
+- by_purpose:
+    skill_body: 16988
+  est_tokens: 4247
+  files:
+    skills/vendored/advanced-evaluation/SKILL.md: 16988
+  key: skills:flow_qa
+  kind: skills
+  role: flow_qa
+  task_kind: null
+  task_signals: []
+  total_bytes: 16988
 generated_from: load_sizer framework-static cold-start sizing (WP-9)
 version: 1

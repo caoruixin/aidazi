@@ -32,7 +32,16 @@
         "delivery_mode": {
           "type": ["string", "null"],
           "enum": ["single_milestone", "campaign", null],
-          "description": "Execution topology. single_milestone means charter.yaml is the active executable source; campaign means campaign-plan.json is the executable multi-milestone queue."
+          "description": "Execution topology (legacy chain only). single_milestone means charter.yaml is the active executable source; campaign means campaign-plan.json is the executable multi-milestone queue. Mode is NOT topology: a flow run sets orchestration_mode: flow and leaves this null."
+        },
+        "orchestration_mode": {
+          "type": ["string", "null"],
+          "enum": ["delivery", "flow", null],
+          "description": "Orchestration mode (mirrors the charter's orchestration_mode). Absent/null/delivery = the legacy 5-role chain; flow = the experimental flow engine (engine-kit/flow/). Distinct from delivery_mode: mode selects the CHAIN, topology selects the legacy chain's executable unit."
+        },
+        "flow_id": {
+          "type": ["string", "null"],
+          "description": "Active flow run id when orchestration_mode is flow (run home .orchestrator/flow/<flow_id>/); null otherwise."
         },
         "phase": { "type": ["string", "null"] },
         "run_id": { "type": ["string", "null"] }

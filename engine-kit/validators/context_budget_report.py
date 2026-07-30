@@ -151,6 +151,24 @@ BUDGET_ENTRIES: list = [
      "kind": "skills", "task_signals": ["interaction"]},
     {"key": "skills:dev:performance", "role": "dev", "task_kind": None,
      "kind": "skills", "task_signals": ["performance"]},
+    # Flow-mode roles (flow-orchestration PLAN §5.3-bis). G3: the cold-start sets
+    # are REAL (load_sizer._FLOW_ROLE_COLD_START — trio + role card + compact-
+    # template mirror (+ the plan skeleton for flow_plan); flow-governance.md is
+    # an on-demand pointer, not cold-start) and this baseline was regenerated.
+    {"key": "flow_plan", "role": "flow_plan", "task_kind": None},
+    {"key": "flow_plan_review", "role": "flow_plan_review", "task_kind": None},
+    {"key": "flow_deliver", "role": "flow_deliver", "task_kind": None},
+    {"key": "flow_qa", "role": "flow_qa", "task_kind": None},
+    # G3: flow role_defaults now exist in skills/registry.yaml — track their
+    # resolved SKILL.md body budgets like the legacy roles' skills: rows.
+    {"key": "skills:flow_plan", "role": "flow_plan", "task_kind": None,
+     "kind": "skills", "task_signals": []},
+    {"key": "skills:flow_plan_review", "role": "flow_plan_review",
+     "task_kind": None, "kind": "skills", "task_signals": []},
+    {"key": "skills:flow_deliver", "role": "flow_deliver", "task_kind": None,
+     "kind": "skills", "task_signals": []},
+    {"key": "skills:flow_qa", "role": "flow_qa", "task_kind": None,
+     "kind": "skills", "task_signals": []},
 ]
 
 

@@ -1,0 +1,359 @@
+# Constraint inventory — process/flow-loop.md (the flow-mode process doc:
+# scope/naming, roles→cards, artifacts + authorship, the 10-state machine +
+# as-built honest behaviors, the §4.3 canonical checkpoint contract, the
+# plan/QA/triage loop protocols, halt criteria, commit conventions, round
+# arithmetic).
+# WP-EQ row schema: {id, anchor, statement, roles, condition, current_enforcement, notes?}.
+# `flow:` refs are dotted paths into engine-kit/flow/ (last identifier needs a
+# def-site there). NOT in _kernel_coverage.yaml source_files (constitution-only
+# scope). Governance-substance rows live in 08-flow-governance.yaml; rows here
+# carry the PROCESS constraints canonical to flow-loop.md.
+- id: fl-1-two-chains-never-mix
+  anchor: 'process/flow-loop.md §1'
+  statement: 'The flow loop MUST run only under a charter declaring orchestration_mode: flow; a charter without that opt-in never enters this loop — every public legacy entrypoint refuses a flow charter and the flow engine refuses a non-flow charter, both directions fail-closed.'
+  roles: [orchestrator]
+  condition: run_entry
+  current_enforcement: 'driver:_reject_flow_charter'
+  notes: 'Flow side: cli.main refuses mode != flow before engine construction; engine run/resume preflight re-asserts.'
+- id: fl-1-no-restate-delivery-loop
+  anchor: 'process/flow-loop.md §1'
+  statement: 'flow-loop.md MUST NOT restate process/delivery-loop.md: the milestone/sub-sprint chain remains the constitution''s only universal chain and nothing in the flow process doc applies to it.'
+  roles: [orchestrator, customer]
+  condition: doc_authoring
+  current_enforcement: none-judgment
+- id: fl-1-exit-code-contract
+  anchor: 'process/flow-loop.md §1'
+  statement: 'The flow CLI MUST hold the exit-code contract: 0 done / 1 error / 2 invalid / 10 paused-at-checkpoint / 11 ended-by-human.'
+  roles: [orchestrator]
+  condition: cli_exit
+  current_enforcement: 'flow:cli.main'
+- id: fl-2-role-routing-surface
+  anchor: 'process/flow-loop.md §2'
+  statement: 'The four flow roles route by charter keys tooling.{plan, plan_review, deliver, qa} to internal roles flow_*; tooling.eval is the fifth required key (the engine-run gate, not a role); triage rides the deliver adapter with its own verdict schema.'
+  roles: [orchestrator]
+  condition: charter_validation
+  current_enforcement: 'flow:cli.build_flow_adapters'
+  notes: 'Tooling-shape exclusivity: validator:_check_flow_tooling_exclusivity (08 fg-2-flow-tooling-surface).'
+- id: fl-3-engine-writes-artifacts
+  anchor: 'process/flow-loop.md §3'
+  statement: 'The ENGINE writes every flow artifact (snapshot, state, PLAN + history, ledger, signoff, checkpoints, transcripts/audit, eval evidence, RESULTS); the only role-authored surfaces are functional code + fix commits (deliver) and the QA report dirs + allowlisted writes (qa).'
+  roles: [orchestrator, flow_plan, flow_plan_review, flow_deliver, flow_qa]
+  condition: always
+  current_enforcement: 'flow:engine.FlowEngine._spawn'
+  notes: 'Read-only roles return verdicts only; the artifact surfaces are protected against the mutating roles (fl-3-artifact-surfaces-protected).'
+- id: fl-3-requirement-snapshot-authority
+  anchor: 'process/flow-loop.md §3'
+  statement: 'The requirement snapshot (requirement.snapshot.md + sha256 in state) is recorded at fresh start and is the RUNNING AUTHORITY — later edits to the source requirement file never reach the flow.'
+  roles: [orchestrator, customer]
+  condition: fresh_start
+  current_enforcement: 'flow:engine.FlowEngine._fresh_start'
+- id: fl-3-artifact-surfaces-protected
+  anchor: 'process/flow-loop.md §3'
+  statement: 'The flow artifact surfaces (the PLAN document, docs/plans/, the run-home state/ledger/signoff/checkpoint files) are PROTECTED against both mutating roles: a deliver/triage touch is a Tier-0 redline; a QA touch is an allowlist violation (quarantine).'
+  roles: [flow_deliver, flow_qa]
+  condition: scope_gate
+  current_enforcement: 'flow:scope_guard.load_flow_protected'
+- id: fl-4-1-ten-states-atomic-persist
+  anchor: 'process/flow-loop.md §4.1'
+  statement: 'The state machine is exactly the 10 states (idle, plan_pending, plan_review_pending, plan_signoff_pending, deliver_pending, qa_pending, triage_fix_pending, ship_signoff_pending, done, halted); every transition persists state.json atomically (tmp + os.replace).'
+  roles: [orchestrator]
+  condition: state_transition
+  current_enforcement: 'flow:state.save_state'
+- id: fl-4-1-inflight-fingerprint-recovery
+  anchor: 'process/flow-loop.md §4.1'
+  statement: 'Every spawn is preceded by an InFlightOp record carrying the workspace fingerprint (head_oid + symbolic_ref + index/tracked/untracked content-hashes); on resume an unclosed op re-spawns read-only roles directly, while a MUTATING role with ANY fingerprint component mismatch pauses at inflight_recovery with the diff presented.'
+  roles: [orchestrator]
+  condition: resume
+  current_enforcement: 'flow:state.workspace_fingerprint'
+- id: fl-4-1-resume-fail-closed
+  anchor: 'process/flow-loop.md §4.1'
+  statement: 'Resume MUST refuse a non-flow charter, ANY charter content drift, and an audit-chain-head mismatch — all fail-closed.'
+  roles: [orchestrator]
+  condition: resume
+  current_enforcement: 'flow:engine.FlowEngine._resume_preflight'
+- id: fl-4-1-budget-pre-dispatch
+  anchor: 'process/flow-loop.md §4.1'
+  statement: 'The injected-clock wall-clock budget is checked BEFORE dispatching any state handler; exceedance writes the budget_exceeded checkpoint and halts.'
+  roles: [orchestrator]
+  condition: state_transition
+  current_enforcement: 'flow:engine.FlowEngine._check_budget'
+- id: fl-4-2-forward-commit-routing
+  anchor: 'process/flow-loop.md §4.2'
+  statement: 'A QA-round commit whose changed paths all sit inside the effective allowlist is STILL a violation (QA never commits) but routes as verdict quarantine + the revert remedy through qa_allowlist_violation, not an unresumable hard fail; backward reset, amend/rewritten history, detached HEAD, and same-OID branch switches remain hard fails.'
+  roles: [flow_qa, orchestrator]
+  condition: qa_round_gate
+  current_enforcement: 'flow:qa_loop.QALoop._is_forward_commit_of_baseline'
+- id: fl-4-2-clean-tree-qa-exemption
+  anchor: 'process/flow-loop.md §4.2'
+  statement: 'QA round baselines and ship signing tolerate uncommitted QA-allowlisted artifacts (the ONE deliberate clean-tree exemption); the fingerprint still hashes the full workspace and untracked exempt artifacts are inventoried path → sha so reverts stay reproducible.'
+  roles: [orchestrator, flow_qa]
+  condition: qa_round_gate
+  current_enforcement: 'flow:allowlist.capture_round_baseline'
+- id: fl-4-2-budget-terminal-v1
+  anchor: 'process/flow-loop.md §4.2'
+  statement: 'budget_exceeded is TERMINAL in v1: no decision reopens a budget-halted flow and a charter budget raise does not either (resume fail-closes on any charter drift); the work restarts as a fresh flow under a larger budget.'
+  roles: [orchestrator, customer]
+  condition: budget_halt
+  current_enforcement: 'flow:engine.FlowEngine._check_budget'
+- id: fl-4-2-eval-timeout-deltas
+  anchor: 'process/flow-loop.md §4.2'
+  statement: 'Flow eval-gate timeout semantics carry two DELIBERATE deltas vs the legacy driver: an eval-command timeout is an ordinary eval FAILURE inside the single-retry envelope (the driver hard-fails immediately), and an absent/malformed charter timeout gets the bounded 3600 s default (the driver runs unbounded) — a flow eval gate is NEVER unbounded.'
+  roles: [orchestrator]
+  condition: eval_gate
+  current_enforcement: 'flow:deliver.DeliverStep._run_eval_gate'
+- id: fl-4-2-extend-scope-not-ingestible
+  anchor: 'process/flow-loop.md §4.2'
+  statement: 'extend_scope is schema-bound but NOT ingestible in v1: no applier is registered, the engine refuses such a decision fail-closed BEFORE journaling, and checkpoint bodies do not advertise it — v1 widening is revert, or abort + re-plan.'
+  roles: [orchestrator, customer]
+  condition: decision_ingest
+  current_enforcement: 'flow:engine.FlowEngine.ingest_decision'
+- id: fl-4-2-redline-classification
+  anchor: 'process/flow-loop.md §4.2'
+  statement: 'The scope gates CLASSIFY hits: protected-BASELINE hits (quickfix mandatory_surfaces ∪ flow artifact surfaces) fire forbidden_list_redline; charter-scope hits (do_not_touch, symlink/gitlink conservatism) fire scope_deviation; mixed hits take the redline (strictest); QA-side Tier-0 writes route through the allowlist gate as qa_allowlist_violation instead.'
+  roles: [flow_deliver, flow_qa, orchestrator]
+  condition: scope_gate
+  current_enforcement: 'flow:scope_guard.redline_hits'
+- id: fl-4-3-decision-three-phase
+  anchor: 'process/flow-loop.md §4.3'
+  statement: 'Every human resolution is ONE digest-bound flow-checkpoint-decision file ingested three-phase (validated → applied → consumed) with kind-specific validators running BEFORE journaling; a mismatched or already-consumed decision is refused, never replayed.'
+  roles: [customer, orchestrator]
+  condition: decision_ingest
+  current_enforcement: 'flow:engine.FlowEngine.ingest_decision'
+- id: fl-4-3-effect-journal
+  anchor: 'process/flow-loop.md §4.3'
+  statement: 'External effects (git revert, allowlist authority change, rescope) each get an effect-journal entry (payload + pre/post workspace fingerprint + idempotency key): intent recorded → effect executed → post fingerprint verified → transition committed; resume reconciles half-done effects (not-done → redo, done → skip, half-done → inflight_recovery).'
+  roles: [orchestrator]
+  condition: decision_apply
+  current_enforcement: 'flow:engine.FlowEngine._drive_effects'
+- id: fl-4-3-delta-invalidates-ship
+  anchor: 'process/flow-loop.md §4.3'
+  statement: 'Authority-changing actions append a signed delta to the plan-signoff chain; the effective signoff digest becomes the new chain head, which INVALIDATES any previously authored ship decision.'
+  roles: [customer, orchestrator]
+  condition: decision_apply
+  current_enforcement: 'flow:signoff.append_delta'
+- id: fl-4-3-fingerprint-tuple
+  anchor: 'process/flow-loop.md §4.3'
+  statement: 'Workspace fingerprints throughout the checkpoint contract are the head_oid + symbolic_ref + index/tracked/untracked tuple; a detached HEAD or a same-OID branch switch NEVER satisfies a fingerprint assertion.'
+  roles: [orchestrator]
+  condition: always
+  current_enforcement: 'flow:state.workspace_fingerprint'
+- id: fl-4-3-1-mission-start-executable
+  anchor: 'process/flow-loop.md §4.3 #1'
+  statement: 'mission_start fires as the executable idle → plan_pending precondition (flow charter accepted + requirement snapshot recorded, before the first spawn); proceed starts the flow, abort (rationale required) halts terminally.'
+  roles: [orchestrator, customer]
+  condition: mission_start
+  current_enforcement: 'flow:engine.FlowEngine._step_idle'
+- id: fl-4-3-2-nonconvergence-triggers
+  anchor: 'process/flow-loop.md §4.3 #2'
+  statement: 'plan_review_nonconvergence fires at the charter review-round threshold (default 8) without PASS, OR the same P0 surviving 3 consecutive rounds, OR dry-stop (2 rounds with no new finding while still FAIL → contested); resume actions are rearm (extend the round budget), re_scope (rationale projected into the next plan spawn), or abort.'
+  roles: [orchestrator, customer, flow_plan_review]
+  condition: plan_review_loop
+  current_enforcement: 'flow:plan_loop.PlanLoop._fire_nonconvergence'
+- id: fl-4-3-3-plan-signoff-protocol
+  anchor: 'process/flow-loop.md §4.3 #3'
+  statement: 'Signing the plan is NOT a decision file — the human runs --sign-plan producing the flow-plan-signoff document; resume after signing re-verifies signoff freshness and the engine makes its isolated PLAN audit commit BEFORE recording the pre-deliver baseline.'
+  roles: [customer, orchestrator]
+  condition: plan_signoff_gate
+  current_enforcement: 'flow:signoff.sign_plan'
+- id: fl-4-3-4-scope-deviation-contract
+  anchor: 'process/flow-loop.md §4.3 #4'
+  statement: 'scope_deviation fires when the mechanical scope guard finds the deliver/triage diff (per-operation AND cumulative, incl. renames/submodules/untracked) touching the charter-scope envelope, or on a self-reported out-of-envelope change — BEFORE the eval gate and before any QA round; revert_and_resume requires a target fingerprint and is effect-journaled.'
+  roles: [flow_deliver, orchestrator]
+  condition: scope_gate
+  current_enforcement: 'flow:deliver.DeliverStep.fire_scope_checkpoint'
+- id: fl-4-3-5-redline-no-acceptance-path
+  anchor: 'process/flow-loop.md §4.3 #5'
+  statement: 'forbidden_list_redline has NO acceptance path for a Tier-0 touch: the only actions are revert_and_resume (target fingerprint) and abort — no extend or re-scope action exists at this checkpoint, and on mixed hits redline wins.'
+  roles: [flow_deliver, orchestrator, customer]
+  condition: scope_gate
+  current_enforcement: 'flow:deliver.DeliverStep.fire_scope_checkpoint'
+- id: fl-4-3-6-hard-fail-single-checkpoint
+  anchor: 'process/flow-loop.md §4.3 #6'
+  statement: 'deliver_gate_hard_fail fires on eval failure after the single permitted re-spawn AND on any flow-role spawn hard-fault (AdapterError / schema-invalid verdict / pre-spawn fingerprint refusal), with the failing role + state recorded; the eval-retry budget resets ONLY by the explicit human retry grant.'
+  roles: [orchestrator, customer]
+  condition: gate_hard_fail
+  current_enforcement: 'flow:engine.FlowEngine._gate_hard_fail'
+- id: fl-4-3-6-eval-collection-note
+  anchor: 'process/flow-loop.md §4.3 #6'
+  statement: 'Charter authoring: tooling.eval.cmd must not collect or depend on the QA allowlist directories — QA-written files must never be able to influence an eval verdict (the engine cannot prove what the eval command reads).'
+  roles: [customer, orchestrator]
+  condition: charter_authoring
+  current_enforcement: none-judgment
+  notes: 'Honest limit; carried as the §4.3 #6 operator note + flow-governance §8 eval-collection residual.'
+- id: fl-4-3-7-deadlock-arbitration
+  anchor: 'process/flow-loop.md §4.3 #7'
+  statement: 'qa_triage_deadlock fires when QA re-raises a rejected finding (ledger status contested) or the QA loop dry-stops with open blocking findings; arbitrate resolves per contested finding id (fix_required re-opens for triage; rejection_upheld → resolved), each with rationale.'
+  roles: [customer, flow_qa, flow_deliver, orchestrator]
+  condition: qa_loop
+  current_enforcement: 'flow:qa_loop.QALoop.apply_arbitrate'
+- id: fl-4-3-8-cap-explicit-boundary
+  anchor: 'process/flow-loop.md §4.3 #8'
+  statement: 'qa_round_cap_exceeded is an EXPLICIT boundary decision: qa_round >= the charter cap (default 3) while open blocking findings remain fires it (a clean final round advances to ship instead); grant_rounds requires 1..3 additional rounds plus a written rationale.'
+  roles: [orchestrator, customer]
+  condition: qa_loop
+  current_enforcement: 'flow:qa_loop.QALoop.step_qa'
+- id: fl-4-3-9-ship-protocol
+  anchor: 'process/flow-loop.md §4.3 #9'
+  statement: 'flow_ship_signoff fires when a QA round ends with engine-derived open blocking 0; the ship action binds the effective signoff digest (delta-chain head) + final_head{oid,ref} + plan_sha + ledger_digest + results_sha, consumes three-phase into done; no_ship halts with the rationale; v1 has NO auto-ship path.'
+  roles: [customer, orchestrator]
+  condition: ship_gate
+  current_enforcement: 'flow:qa_loop.QALoop.validate_ship'
+- id: fl-4-3-inflight-recovery-contract
+  anchor: 'process/flow-loop.md §4.3'
+  statement: 'inflight_recovery (engine-runtime) fires when resume finds an unclosed InFlightOp for a MUTATING role whose recomputed fingerprint differs in ANY component, or a half-done external effect during journal reconciliation; actions are respawn (after reviewing the fingerprint diff), revert_and_resume, or abort.'
+  roles: [orchestrator, customer]
+  condition: resume
+  current_enforcement: 'flow:engine.FlowEngine._resume_preflight'
+- id: fl-4-3-allowlist-violation-quarantine
+  anchor: 'process/flow-loop.md §4.3'
+  statement: 'qa_allowlist_violation (engine-runtime) QUARANTINES the round verdict while open; release is ONLY the human decision — revert_and_resume (re-run against the restored baseline) or extend_allowlist (signed delta carrying the FULL post-change allowlist, guard re-runs clean before the verdict is released); the engine NEVER reverts silently.'
+  roles: [flow_qa, orchestrator, customer]
+  condition: qa_round_gate
+  current_enforcement: 'flow:qa_loop.QALoop._fire_allowlist_violation'
+- id: fl-4-3-budget-not-decision-resumable
+  anchor: 'process/flow-loop.md §4.3'
+  statement: 'budget_exceeded binds NO action in the closed flow-checkpoint-decision checkpoint enum — a decision file targeting it is schema-rejected; there is no in-engine exit in v1.'
+  roles: [orchestrator, customer]
+  condition: budget_halt
+  current_enforcement: 'schema:flow/flow-checkpoint-decision.schema.json'
+- id: fl-5-engine-materializes-plan
+  anchor: 'process/flow-loop.md §5'
+  statement: 'The ENGINE materializes every plan version (docs/plans/<flow_id>/PLAN.md + PLAN.vN.md, path → sha256 manifest recorded in state) from the plan verdict — the plan agent never writes files.'
+  roles: [orchestrator, flow_plan]
+  condition: plan_loop
+  current_enforcement: 'flow:plan_loop.PlanLoop.step_plan'
+- id: fl-5-derived-blocking-only
+  anchor: 'process/flow-loop.md §5'
+  statement: 'Loop decisions consume ONLY the engine-derived open blocking count (ledger: severity ∈ {P0,P1} ∧ open); a verdict whose self-reported blocking_count disagrees with the derived value is a gate failure.'
+  roles: [orchestrator, flow_plan_review, flow_qa]
+  condition: verdict_consume
+  current_enforcement: 'flow:ledger.RoundLedger.add_round'
+- id: fl-5-id-stability-fold
+  anchor: 'process/flow-loop.md §5'
+  statement: 'Broken finding-id stability folds conservatively by the (severity, first-evidence-file, category) heuristic: a renamed re-raise inherits its first-seen round and open-streak, so it never counts as new and never resets a P0 streak.'
+  roles: [orchestrator]
+  condition: verdict_consume
+  current_enforcement: 'flow:ledger.RoundLedger.add_round'
+- id: fl-5-skill-cap-cumulative
+  anchor: 'process/flow-loop.md §5'
+  statement: 'Plan skill requests are capped at 4 CUMULATIVE across rounds, fail-closed: unknown / author-denylisted / charter-disabled ids are rejected, recorded, and surfaced next round; grants mount on plan + deliver/triage only, never qa or plan_review.'
+  roles: [flow_plan, flow_deliver, flow_qa, flow_plan_review]
+  condition: plan_verdict_consume
+  current_enforcement: 'flow:skills_select.validate_requested_skills'
+- id: fl-6-freeze-and-freshness
+  anchor: 'process/flow-loop.md §6'
+  statement: 'After --sign-plan, EVERY post-sign spawn, eval-gate run, and terminal transition re-derives the signoff digest live and compares — drift is STALE and fails closed; the PLAN document is FROZEN until the flow ends (runtime results go to RESULTS.md; one optional docs: backfill commit may follow the ship, outside the engine).'
+  roles: [orchestrator, customer]
+  condition: post_signoff
+  current_enforcement: 'flow:engine.FlowEngine._assert_signoff_fresh'
+- id: fl-6-delta-chain-head-authority
+  anchor: 'process/flow-loop.md §6'
+  statement: 'The effective signoff digest is the delta-CHAIN HEAD: each delta binds the previous digest and delta content (e.g. the full post-change allowlist) enters the freshness basis.'
+  roles: [orchestrator, customer]
+  condition: post_signoff
+  current_enforcement: 'flow:signoff.effective_digest'
+- id: fl-7-plan-audit-commit-isolated
+  anchor: 'process/flow-loop.md §7'
+  statement: 'The PLAN audit commit requires a workspace clean except EXACTLY the engine-materialized plan_doc.files manifest (any other change hard-fails — foreign work is never absorbed into a trusted baseline), re-verifies every manifest file byte-exact, commits via an isolated index, verifies parent linkage + changed-path set == the manifest, and is effect-journaled for crash reconciliation.'
+  roles: [orchestrator]
+  condition: deliver_entry
+  current_enforcement: 'flow:deliver.DeliverStep._run_plan_commit_effect'
+- id: fl-7-pre-epoch-gate
+  anchor: 'process/flow-loop.md §7'
+  statement: 'On a re-epoch (a new plan version after re-scope/re-sign) the PRE-EPOCH committed delta must FIRST pass the scope gate under the live envelope; protected surfaces are never epoch-relative.'
+  roles: [orchestrator]
+  condition: deliver_entry
+  current_enforcement: 'flow:deliver.DeliverStep._pre_epoch_scope_gate'
+- id: fl-7-eval-cwd-contract
+  anchor: 'process/flow-loop.md §7'
+  statement: 'The engine runs tooling.eval.cmd with CWD = the per-gate artifacts dir (<run>/eval/runs/<label>/), $EVAL_RUN_DIR = that dir, $EVAL_REPO_DIR = the work repo (the legacy driver''s CWD contract); repo-anchored commands must cd "$EVAL_REPO_DIR" first; stdout/stderr evidence + tail hashes are audited.'
+  roles: [orchestrator, customer]
+  condition: eval_gate
+  current_enforcement: 'flow:deliver.DeliverStep._run_eval_gate'
+- id: fl-7-eval-single-retry-persisted
+  anchor: 'process/flow-loop.md §7'
+  statement: 'An eval failure grants ONE re-spawn carrying the real failure tail, and the burned retry is persisted BEFORE re-spawning (a crash in between never mints a second retry); a second failure fires deliver_gate_hard_fail.'
+  roles: [orchestrator, flow_deliver]
+  condition: eval_gate
+  current_enforcement: 'flow:deliver.DeliverStep.step_deliver'
+- id: fl-7-blocked-verdict-escalates
+  anchor: 'process/flow-loop.md §7'
+  statement: 'A blocked deliver verdict hard-fails to a human — never silently retried; fabricated success is forbidden by the verdict contract.'
+  roles: [flow_deliver, orchestrator]
+  condition: verdict_consume
+  current_enforcement: 'flow:deliver.DeliverStep.step_deliver'
+- id: fl-7-clean-tree-then-baseline
+  anchor: 'process/flow-loop.md §7'
+  statement: 'Deliver must return a CLEAN tree (uncommitted work is a hard fail — commits are the delivery unit); only then is the QA round-1 baseline captured and the flow advances to qa_pending.'
+  roles: [flow_deliver, orchestrator]
+  condition: deliver_exit
+  current_enforcement: 'flow:deliver.DeliverStep.step_deliver'
+- id: fl-8-head-equality-double-assert
+  anchor: 'process/flow-loop.md §8'
+  statement: 'HEAD equality against the round baseline (head_oid AND symbolic_ref) is asserted BEFORE the QA spawn and AGAIN after it before the verdict is consumed; backward reset, rewritten history, detached HEAD, and same-OID branch switches are refused.'
+  roles: [orchestrator, flow_qa]
+  condition: qa_round_gate
+  current_enforcement: 'flow:allowlist.assert_head_equals_baseline'
+- id: fl-8-qa-fold-no-autoclose
+  anchor: 'process/flow-loop.md §8'
+  statement: 'In the QA phase only an accepted triage closes a finding — an unraised previously-open finding does NOT auto-close (the plan-review auto-close rule does not apply).'
+  roles: [orchestrator, flow_qa]
+  condition: verdict_consume
+  current_enforcement: 'flow:ledger.RoundLedger.add_round'
+  notes: 'qa_loop passes close_unraised=False.'
+- id: fl-8-advance-decision-explicit
+  anchor: 'process/flow-loop.md §8'
+  statement: 'The QA advance decision is the explicit boundary: derived open blocking 0 → ship_signoff_pending; blocking > 0 and qa_round < cap → triage_fix_pending; qa_round >= cap with blocking → qa_round_cap_exceeded; dry-stop with blocking → qa_triage_deadlock.'
+  roles: [orchestrator]
+  condition: qa_loop
+  current_enforcement: 'flow:qa_loop.QALoop.step_qa'
+- id: fl-9-disposition-completeness
+  anchor: 'process/flow-loop.md §9'
+  statement: 'Every open blocking finding id gets exactly one disposition (accepted, or rejected + WRITTEN rationale); a missing disposition or one naming an unknown id is a gate failure; triage can never overwrite the human-owned contested/resolved statuses.'
+  roles: [flow_deliver, orchestrator]
+  condition: triage
+  current_enforcement: 'flow:qa_loop.QALoop._apply_dispositions'
+- id: fl-9-one-fix-commit
+  anchor: 'process/flow-loop.md §9'
+  statement: 'Accepted fixes land as ONE commit (fix(scope): 闭合 qa 评审 R<n> 的 N×P0+M×P1), staged path-by-path; commit_ref is null iff every disposition is rejected, otherwise the engine verifies the commit exists and is NEW since the round baseline.'
+  roles: [flow_deliver, orchestrator]
+  condition: triage
+  current_enforcement: 'flow:qa_loop.QALoop.step_triage'
+- id: fl-9-post-triage-eval-gate
+  anchor: 'process/flow-loop.md §9'
+  statement: 'The eval gate re-runs after EVERY triage fix (same single-retry semantics); a failed gate never enters the next QA round; the next round''s baseline is the new clean HEAD (with the §4.2 exemption) and qa_round increments.'
+  roles: [orchestrator, flow_deliver]
+  condition: triage
+  current_enforcement: 'flow:qa_loop.QALoop.step_triage'
+- id: fl-10-every-halt-checkpointed
+  anchor: 'process/flow-loop.md §10'
+  statement: 'Every halt condition writes a checkpoint document recording the halted state and resume options (rc10 for resumable pauses; rc11 terminal human endings); no silent halt exists.'
+  roles: [orchestrator]
+  condition: halt
+  current_enforcement: 'flow:engine.FlowEngine._fire_checkpoint'
+- id: fl-11-rubric-cited-not-restated
+  anchor: 'process/flow-loop.md §11'
+  statement: 'The severity rubric is canonical in governance/flow-governance.md §6 and mirrored into prompts by severity_rubric_block; flow-loop.md and every role card / template CITE it and MUST NOT restate divergent wording.'
+  roles: [orchestrator, flow_plan_review, flow_qa]
+  condition: doc_authoring
+  current_enforcement: 'flow:prompts.severity_rubric_block'
+  notes: 'test_prompts pins prompt-vs-doc line equality.'
+- id: fl-12-commit-conventions
+  anchor: 'process/flow-loop.md §12'
+  statement: 'Commit conventions are fixed per author: deliver feat(<scope>): …; triage the single fix(scope) round commit; the engine''s isolated docs(flow): PLAN audit commit; the optional post-ship docs: backfill; QA NEVER commits; nobody rewrites history past an engine-recorded baseline.'
+  roles: [flow_deliver, flow_qa, orchestrator]
+  condition: commit
+  current_enforcement: none-judgment
+  notes: 'Mechanically backed piecewise: QA commits route to quarantine (fl-4-2-forward-commit-routing), triage commit verified fresh (fl-9-one-fix-commit), PLAN commit isolated (fl-7-plan-audit-commit-isolated); the naming convention itself is judgment.'
+- id: fl-13-round-arithmetic-engine-generated
+  anchor: 'process/flow-loop.md §13'
+  statement: 'RESULTS.md MUST carry the round-arithmetic table generated by the ENGINE from the round ledger (never hand-authored); the ledger is authoritative, ship binds the ledger digest, and post-summary ledger movement invalidates the ship decision.'
+  roles: [orchestrator, customer]
+  condition: ship_gate
+  current_enforcement: 'flow:prompts.project_ship_summary'
+- id: fl-13-environmental-never-arithmetic
+  anchor: 'process/flow-loop.md §13'
+  statement: 'Environmental failures are listed in their own RESULTS section and never enter the blocking arithmetic.'
+  roles: [flow_qa, orchestrator]
+  condition: ship_gate
+  current_enforcement: 'flow:prompts.project_ship_summary'

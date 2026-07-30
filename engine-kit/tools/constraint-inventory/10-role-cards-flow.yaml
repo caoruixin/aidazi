@@ -1,0 +1,230 @@
+# Constraint inventory — role-cards/flow/*.md (the 4 flow role cards:
+# plan-agent, plan-review-agent, flow-deliver-agent, qa-agent).
+# WP-EQ row schema: {id, anchor, statement, roles, condition, current_enforcement, notes?}.
+# `flow:` refs are dotted paths into engine-kit/flow/ (last identifier needs a
+# def-site there). NOT in _kernel_coverage.yaml source_files (constitution-only
+# scope). Per-card boundary sections (§2 sandbox, §5 MUST-NOT, §7 checklist)
+# are REQUIRED_ANCHORS so a bulk deletion of a card's rows fails the audit.
+#
+# ---- plan-agent.md (flow_plan) ----
+- id: fp-1-plan-is-requirements-doc
+  anchor: 'role-cards/flow/plan-agent.md §1'
+  statement: 'The plan agent MUST produce a complete, executable-as-written plan (the 11-section skeleton) that downstream roles treat as the requirements document, and MUST author scope.do_not_touch deliberately — it is mechanically enforced against the full deliver diff.'
+  roles: [flow_plan]
+  condition: plan_spawn
+  current_enforcement: 'flow:prompts.project_plan_prompt'
+- id: fp-2-read-only-engine-writes
+  anchor: 'role-cards/flow/plan-agent.md §2'
+  statement: 'The plan agent runs read_only PINNED (any other declared sandbox is a validation ERROR), returns plan_markdown in its verdict, and never writes files — the ENGINE materializes docs/plans/<flow_id>/PLAN.md and its versioned history; a plan delivered any other way does not exist.'
+  roles: [flow_plan]
+  condition: plan_spawn
+  current_enforcement: 'validator:_check_flow_read_only_roles'
+- id: fp-2-no-self-arranged-judge
+  anchor: 'role-cards/flow/plan-agent.md §2'
+  statement: 'The plan agent MUST NOT spawn its own reviewer, QA, or any chain role; verdicts arranged outside the engine-dispatched spawn are invalid with no ingestion path.'
+  roles: [flow_plan]
+  condition: spawn
+  current_enforcement: 'flow:engine.FlowEngine._spawn'
+- id: fp-3-cold-start-small
+  anchor: 'role-cards/flow/plan-agent.md §3'
+  statement: 'The plan agent cold-start set is deliberately small: the always-load trio + this card + the dispatched compact prompt + the flow-plan-doc skeleton; flow-governance.md is an on-demand pointer, not a cold-start load.'
+  roles: [flow_plan]
+  condition: cold_start
+  current_enforcement: none-judgment
+  notes: 'Sized + drift-guarded via load_sizer ROLE_COLD_START[flow_plan] and the context-budget baseline.'
+- id: fp-4-verdict-schema-bound
+  anchor: 'role-cards/flow/plan-agent.md §4'
+  statement: 'The plan verdict MUST be exactly one JSON object validating against flow-plan-verdict.schema.json, and round ≥ 2 MUST carry a responses_to_findings entry for EVERY open finding id (engine-cross-checked).'
+  roles: [flow_plan]
+  condition: verdict_consume
+  current_enforcement: 'flow:engine.FlowEngine._spawn'
+- id: fp-5-no-implementation
+  anchor: 'role-cards/flow/plan-agent.md §5'
+  statement: 'The plan agent MUST NOT implement anything — no code, no file writes, no workspace mutation; implementation before the human plan signoff is out-of-envelope by definition.'
+  roles: [flow_plan]
+  condition: always
+  current_enforcement: 'validator:_check_flow_read_only_roles'
+- id: fp-5-locked-decisions-append-only
+  anchor: 'role-cards/flow/plan-agent.md §5'
+  statement: 'Locked decisions are append-only: the plan agent MUST NOT overturn one silently — a review-forced overturn is recorded explicitly in plan section 3 with the finding id and rationale.'
+  roles: [flow_plan]
+  condition: plan_revision
+  current_enforcement: none-judgment
+  notes: 'Reviewer discipline (F#2 re-litigation bar) + the locked-decision rule projected into every revision prompt.'
+- id: fp-5-skill-requests-closed-catalog
+  anchor: 'role-cards/flow/plan-agent.md §5'
+  statement: 'The plan agent MUST NOT request skills outside the closed catalog: cap 4 cumulative across rounds, role-compatible only, judge/gate skills never on author roles, no grant ever on qa/plan_review; rejections are recorded and not re-requested.'
+  roles: [flow_plan]
+  condition: plan_verdict_consume
+  current_enforcement: 'flow:skills_select.validate_requested_skills'
+- id: fp-5-snapshot-is-authority
+  anchor: 'role-cards/flow/plan-agent.md §5'
+  statement: 'The plan agent MUST NOT treat the live requirement file as authority — the engine snapshot is the running authority and mid-run source edits never reach the flow.'
+  roles: [flow_plan]
+  condition: plan_spawn
+  current_enforcement: 'flow:engine.FlowEngine._fresh_start'
+- id: fp-7-pre-output-checklist
+  anchor: 'role-cards/flow/plan-agent.md §7'
+  statement: 'Before returning, the plan agent MUST verify: all 11 sections present in order, scope fields authored deliberately, every open finding answered (round ≥ 2), skill requests within catalog + cap, and the output is ONE schema-valid JSON object.'
+  roles: [flow_plan]
+  condition: pre_output
+  current_enforcement: none-judgment
+#
+# ---- plan-review-agent.md (flow_plan_review) ----
+- id: fpr-1-judge-plan-only
+  anchor: 'role-cards/flow/plan-review-agent.md §1'
+  statement: 'The plan reviewer judges ONLY the plan document against the requirement snapshot and prior rounds — not the requirement''s wisdom, not hypothetical implementations — and convergence is decided by the ENGINE-derived open blocking count, never the self-report.'
+  roles: [flow_plan_review]
+  condition: plan_review_spawn
+  current_enforcement: 'flow:ledger.RoundLedger.add_round'
+- id: fpr-2-independence-structural
+  anchor: 'role-cards/flow/plan-review-agent.md §2'
+  statement: 'The plan reviewer runs read_only PINNED on a different effective harness AND model than the plan agent, both declared — sameness or unprovability is a validation ERROR with no warning tier.'
+  roles: [flow_plan_review]
+  condition: charter_validation
+  current_enforcement: 'validator:_check_flow_independence_pair'
+- id: fpr-4-strict-grammar-schema
+  anchor: 'role-cards/flow/plan-review-agent.md §4'
+  statement: 'The review verdict MUST map the strict grammar (findings tagged [P0|P1|P2] with stable id, real file:line evidence, rationale, claim_verified, category; VERDICT: PASS/FAIL (N P0, M P1)) into exactly one flow-plan-review-verdict JSON object.'
+  roles: [flow_plan_review]
+  condition: verdict_consume
+  current_enforcement: 'flow:engine.FlowEngine._spawn'
+- id: fpr-5-no-re-raise-resolved
+  anchor: 'role-cards/flow/plan-review-agent.md §5'
+  statement: 'The plan reviewer MUST NOT re-raise a resolved finding without new evidence (a defective resolution is re-raised under the SAME id with the defect named), MUST NOT renumber surviving findings or recycle closed ids, and MUST NOT mark claim_verified true for anything not verified in this session.'
+  roles: [flow_plan_review]
+  condition: plan_review_spawn
+  current_enforcement: none-judgment
+  notes: 'Id-stability breaks are folded conservatively by the engine (fl-5-id-stability-fold); the honesty bar itself is judgment.'
+- id: fpr-5-no-p2-blocking-no-taste
+  anchor: 'role-cards/flow/plan-review-agent.md §5'
+  statement: 'The plan reviewer MUST NOT mix P2 into blocking arithmetic and MUST NOT re-litigate locked decisions on taste alone — a locked decision is a finding only when demonstrably defective.'
+  roles: [flow_plan_review]
+  condition: plan_review_spawn
+  current_enforcement: 'flow:ledger.RoundLedger.add_round'
+  notes: 'Blocking = derived open P0+P1 only; the taste bar is judgment.'
+- id: fpr-5-no-skill-grants
+  anchor: 'role-cards/flow/plan-review-agent.md §5'
+  statement: 'No plan-requested skill grant ever mounts on the plan reviewer (judge independence).'
+  roles: [flow_plan_review]
+  condition: plan_verdict_consume
+  current_enforcement: 'flow:skills_select.build_overlay_charter'
+- id: fpr-7-pre-output-checklist
+  anchor: 'role-cards/flow/plan-review-agent.md §7'
+  statement: 'Before returning, the reviewer MUST verify: every finding carries id/severity/evidence/rationale per the canonical rubric, claim_verified is honest, decision is pass iff zero open P0/P1, round-N applies the same bar as round 1, and the output is ONE schema-valid JSON object.'
+  roles: [flow_plan_review]
+  condition: pre_output
+  current_enforcement: none-judgment
+#
+# ---- flow-deliver-agent.md (flow_deliver) ----
+- id: fd-1-implement-whole-signed-plan
+  anchor: 'role-cards/flow/flow-deliver-agent.md §1'
+  statement: 'The Flow Deliver Agent (Implementer) implements the ENTIRE human-signed plan in one session (no milestone split) and, in triage mode, is the ONLY author of QA-finding dispositions with the one-commit fix convention.'
+  roles: [flow_deliver]
+  condition: deliver_spawn
+  current_enforcement: 'flow:prompts.project_deliver_prompt'
+- id: fd-1-distinct-naming
+  anchor: 'role-cards/flow/flow-deliver-agent.md §1'
+  statement: 'The flow implementer is always written "Flow Deliver Agent (Implementer)" where confusion is possible — it WRITES CODE, unlike the delivery chain''s Deliver (Tech Lead); an unqualified "Deliver" in a flow context is a doc bug.'
+  roles: [flow_deliver, deliver]
+  condition: doc_authoring
+  current_enforcement: none-judgment
+- id: fd-2-signed-envelope-only
+  anchor: 'role-cards/flow/flow-deliver-agent.md §2'
+  statement: 'The deliverer acts only inside the signed envelope: nothing before the human plan signoff (freshness asserted first), the full change set mechanically checked against do_not_touch + protected surfaces on first deliver AND every triage round, and the engine-run eval gate never substituted by self-reported gates.'
+  roles: [flow_deliver]
+  condition: deliver_spawn
+  current_enforcement: 'flow:engine.FlowEngine._assert_signoff_fresh'
+- id: fd-3-verify-plan-sha
+  anchor: 'role-cards/flow/flow-deliver-agent.md §3'
+  statement: 'The deliverer MUST read the signed plan from the repo at the prompt''s path and VERIFY its sha256 before starting; a missing file or sha mismatch means STOP and return a blocked verdict — never implement an unverified plan.'
+  roles: [flow_deliver]
+  condition: deliver_spawn
+  current_enforcement: none-judgment
+  notes: 'Projected as a hard instruction in every deliver/triage prompt; the engine separately pins the plan by manifest + audit commit.'
+- id: fd-5-never-touch-protected
+  anchor: 'role-cards/flow/flow-deliver-agent.md §5'
+  statement: 'The deliverer MUST NOT touch do_not_touch globs or protected surfaces — including the PLAN document, anything under docs/plans/ or .orchestrator/flow/ — and MUST NOT work around a stale signoff.'
+  roles: [flow_deliver]
+  condition: scope_gate
+  current_enforcement: 'flow:scope_guard.check_scope'
+- id: fd-5-never-edit-qa-content
+  anchor: 'role-cards/flow/flow-deliver-agent.md §5'
+  statement: 'The deliverer MUST NOT edit anything QA authored (reports, evidence, tests-as-evidence, verdicts): findings are answered in dispositions, never by rewriting; QA''s uncommitted allowlisted artifacts are left as-is — never edited, deleted, or committed.'
+  roles: [flow_deliver, flow_qa]
+  condition: triage
+  current_enforcement: 'flow:scope_guard.load_flow_protected'
+- id: fd-5-rejection-needs-rationale
+  anchor: 'role-cards/flow/flow-deliver-agent.md §5'
+  statement: 'The deliverer MUST NOT reject a finding without a written rationale (schema-enforced, recorded permanently), MUST NOT skip a disposition for any open blocking id, and MUST NOT overwrite the human-owned contested/resolved statuses.'
+  roles: [flow_deliver]
+  condition: triage
+  current_enforcement: 'flow:qa_loop.QALoop._apply_dispositions'
+- id: fd-5-git-discipline
+  anchor: 'role-cards/flow/flow-deliver-agent.md §5'
+  statement: 'The deliverer MUST NOT return with a dirty tree (triage: dirty-except-QA''s-allowlisted-artifacts), rewrite history past an engine-recorded baseline, stage with git add -A/. in triage, create commits outside the repo, or spawn QA/plan-review.'
+  roles: [flow_deliver]
+  condition: deliver_exit
+  current_enforcement: 'flow:deliver.DeliverStep.step_deliver'
+- id: fd-7-pre-output-checklist
+  anchor: 'role-cards/flow/flow-deliver-agent.md §7'
+  statement: 'Before returning, the deliverer MUST verify per mode: (deliver) plan sha verified, gates run with real tails, ONE bounded live smoke reported honestly, work committed feat(<scope>), tree clean, known_not_done honest; (triage) every open blocking id dispositioned, the single fix(scope) commit staged path-by-path, all-rejected ⇒ nothing changed + commit_ref null.'
+  roles: [flow_deliver]
+  condition: pre_output
+  current_enforcement: none-judgment
+#
+# ---- qa-agent.md (flow_qa) ----
+- id: fq-1-execution-grounded
+  anchor: 'role-cards/flow/qa-agent.md §1'
+  statement: 'QA verifies by EXECUTION against the signed plan (the requirements document, including its test plan and known-not-done list), reports only what it actually verified with executed repros, mutation-verifies authored tests, and re-verifies triage fixes before dropping findings.'
+  roles: [flow_qa]
+  condition: qa_spawn
+  current_enforcement: 'flow:prompts.project_qa_prompt'
+- id: fq-2-write-confined-per-round
+  anchor: 'role-cards/flow/qa-agent.md §2'
+  statement: 'QA may write ONLY inside the charter write_allowlist plus the engine per-round report dir; the engine diffs the whole round mechanically against a per-round clean baseline, fail-closed, and any outside write quarantines the entire verdict behind a human gate.'
+  roles: [flow_qa]
+  condition: qa_round_gate
+  current_enforcement: 'flow:allowlist.check_qa_writes'
+- id: fq-2-independence-structural
+  anchor: 'role-cards/flow/qa-agent.md §2'
+  statement: 'QA runs on a different effective harness AND model than the deliverer (validation ERROR on sameness or unprovability), in the shared worktree as the honest v1 trade-off covered by the allowlist gate + double HEAD assertion + human ship gate.'
+  roles: [flow_qa]
+  condition: charter_validation
+  current_enforcement: 'validator:_check_flow_independence_pair'
+- id: fq-4-verdict-contract
+  anchor: 'role-cards/flow/qa-agent.md §4'
+  statement: 'The QA verdict MUST be one flow-qa-verdict JSON object: findings with MANDATORY executed repro, artifacts under the report dir, MANDATORY investigated_false_positives (empty list allowed — an empty section is a claim), tests_added, environmental_failures; decision pass iff the exact NO P0/P1 ISSUES claim; the engine re-derives blocking_count.'
+  roles: [flow_qa]
+  condition: verdict_consume
+  current_enforcement: 'flow:engine.FlowEngine._spawn'
+- id: fq-5-never-edit-functional-code
+  anchor: 'role-cards/flow/qa-agent.md §5'
+  statement: 'QA MUST NOT edit functional code — EVER: findings only, defects reported not fixed; the charter qa.do_not_touch declares the functional surface and the guard enforces it plus the protected surfaces regardless.'
+  roles: [flow_qa]
+  condition: qa_round_gate
+  current_enforcement: 'flow:allowlist.qa_protected_surfaces'
+- id: fq-5-never-commit
+  anchor: 'role-cards/flow/qa-agent.md §5'
+  statement: 'QA MUST NOT commit (any commit ahead of the round baseline is a violation, even inside the allowlist — quarantine + revert) and MUST NOT reset, amend, rebase, detach, or switch branches — the round is refused on any HEAD movement.'
+  roles: [flow_qa]
+  condition: qa_round_gate
+  current_enforcement: 'flow:allowlist.assert_head_equals_baseline'
+- id: fq-5-no-inspection-verification
+  anchor: 'role-cards/flow/qa-agent.md §5'
+  statement: 'QA MUST NOT "verify" by inspection (a finding without an executed repro is schema-invalid), MUST NOT count environmental failures as blocking, and MUST NOT report anything not actually verified in this session.'
+  roles: [flow_qa]
+  condition: qa_spawn
+  current_enforcement: 'schema:flow/flow-qa-verdict.schema.json'
+- id: fq-5-no-skill-grants
+  anchor: 'role-cards/flow/qa-agent.md §5'
+  statement: 'No plan-requested skill grant ever mounts on QA (judge independence), and QA never loads an author-side skill.'
+  roles: [flow_qa]
+  condition: plan_verdict_consume
+  current_enforcement: 'flow:skills_select.build_overlay_charter'
+- id: fq-7-pre-output-checklist
+  anchor: 'role-cards/flow/qa-agent.md §7'
+  statement: 'Before returning, QA MUST verify: plan sha verified, every finding carries an executed repro + stable id + severity per the canonical rubric, authored tests mutation-verified, false positives + environmental failures separated honestly, all writes inside allowlist + report dir with nothing committed, and decision pass iff NO P0/P1 ISSUES.'
+  roles: [flow_qa]
+  condition: pre_output
+  current_enforcement: none-judgment

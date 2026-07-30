@@ -203,6 +203,25 @@ def enforce_charter_for_real_run(charter: dict) -> None:
         "BEFORE any adapter is invoked:\n" + "\n".join(_charter_issue_lines(errors)))
 
 
+def _reject_flow_charter(charter) -> None:
+    """Flow-orchestration PLAN §2 decision 1 (the ONE sanctioned legacy-engine edit):
+    a charter declaring ``orchestration_mode: flow`` belongs to the flow engine
+    (engine-kit/flow/) EXCLUSIVELY. Called unconditionally at the top of ALL THREE
+    public execution entrypoints (run_campaign_entry / run_loop / run_requirement_entry)
+    so injected-adapter/mock paths — which never run the charter validator — are
+    covered too. FAIL-CLOSED past 'flow' (Codex G1-R1 fold): ANY mode other than
+    absent/'delivery' is refused here — an UNKNOWN mode must not slip through the
+    never-validated mock/injected-adapter path either. Raises CharterValidationError
+    (a ValueError). Legacy charters (mode absent or 'delivery') pass untouched."""
+    mode = charter.get("orchestration_mode") if isinstance(charter, dict) else None
+    if mode not in (None, "delivery"):
+        raise CharterValidationError(
+            f"charter declares orchestration_mode: {mode} — the legacy delivery "
+            f"engine (run_loop/campaign) drives only delivery-mode charters "
+            f"(absent = delivery); a flow charter runs via the flow engine "
+            f"(engine-kit/flow/), and an unknown mode is refused fail-closed")
+
+
 def campaign_plan_validation_report(plan: dict):
     """Return the ``charter_validator`` Report for a campaign plan's Δ-19 / §1.7-F §A.3
     gap_followup bounds (structural schema + the bounded/pin semantic rule), or None when the
@@ -833,6 +852,11 @@ def run_campaign_entry(plan: dict, charter: dict, *,
     resume integrity (no re-dispatch / no double-accounted Acceptance) are the
     campaign runner's guarantees (campaign.py); this only wires + reports them."""
     import campaign as _cp  # lazy (campaign imports run_loop)
+    try:
+        _reject_flow_charter(charter)  # flow charters never enter the legacy engine
+    except CharterValidationError as exc:
+        return {"status": "invalid", "error": str(exc),
+                "exit_code": CAMPAIGN_EXIT_INVALID}
     # A truthy non-dict plan root (list / scalar) has no .get — guard so a malformed plan
     # reaches the fail-closed validation/INVALID path instead of crashing here (Codex Step-4 R3).
     campaign_id = plan.get("campaign_id") if isinstance(plan, dict) else None
@@ -1285,6 +1309,7 @@ def run_loop(
     ``allow_gitlink_drift`` is the skills-preflight row-3 explicit audited override
     (only consulted on a real run; the override is audit-recorded, never silent).
     """
+    _reject_flow_charter(charter)  # flow charters never enter the legacy engine
     if mode not in MODES:
         raise ValueError(f"mode {mode!r} not one of {MODES}")
     if adapters is None:
@@ -1669,6 +1694,11 @@ def run_requirement_entry(charter: dict, *, requirement_path: str,
     """The --requirement entry (design §2/§3.3(e)-(h)/§3.4). Exit codes reuse
     the campaign vocabulary: 0 plan emitted; 2 invalid inputs; 10 halted
     awaiting a human; 1 unexpected error."""
+    try:
+        _reject_flow_charter(charter)  # flow charters never enter the legacy engine
+    except CharterValidationError as exc:
+        print(f"--requirement REFUSED: {exc}")
+        return CAMPAIGN_EXIT_INVALID
     clock = clock or _production_clock()
     # Preflight 0c [R0.3 B-1]: --repo-dir REQUIRED — strict compact lookup (and
     # therefore the emitted campaign's runnability) is repo_dir-dependent.

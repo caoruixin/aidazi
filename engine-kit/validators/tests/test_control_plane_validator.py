@@ -326,5 +326,144 @@ class SchemaTests(_RootBuilder):
         self.assertIn("control_plane_forbidden_default_load", r.rules_fired)
 
 
+class FlowRoutingTests(_RootBuilder):
+    """Cluster G3 (PLAN §5.5): flow-mode control-plane integration — the state
+    index + intent record carry orchestration_mode/flow_id (mode is NOT
+    topology: delivery_mode stays a legacy-only enum), flow roles are valid
+    intent role targets, and the flow docs are forbidden default loads."""
+
+    def _flow_state(self):
+        return {
+            "schema_version": "control-plane-state.v1",
+            "updated_at": "2026-07-31T00:00:00Z",
+            "active": {
+                "campaign_id": None,
+                "milestone_id": None,
+                "subsprint_id": None,
+                "delivery_mode": None,  # mode != topology: flow leaves it null
+                "orchestration_mode": "flow",
+                "flow_id": "widget-importer-20260731-010203",
+                "phase": "plan_signoff_pending",
+                "run_id": None,
+            },
+            "open_checkpoints": [{
+                "checkpoint_id": "plan_signoff",
+                "scope": "flow:widget-importer-20260731-010203",
+                "path": ".orchestrator/flow/widget-importer-20260731-010203/"
+                        "checkpoints/plan_signoff.md",
+            }],
+            "latest_refs": {
+                "flow_state": ".orchestrator/flow/"
+                              "widget-importer-20260731-010203/state.json"},
+            "next_recommended_action": "--sign-plan, then --resume",
+        }
+
+    def _flow_intent(self, **over):
+        intent = {
+            "classification": "continue_delivery",
+            "confidence": "high",
+            "affected_scope": "flow:widget-importer-20260731-010203",
+            "orchestration_mode": "flow",
+            "flow_id": "widget-importer-20260731-010203",
+            "delivery_mode": None,
+            "next_action": "flow CLI --resume",
+            "requires_role": "flow_deliver",
+            "needs_human_clarification": False,
+            "evidence_refs": [".orchestrator/control/state.json"],
+            "loaded_refs": ["AGENTS.md", ".orchestrator/control/state.json"],
+        }
+        intent.update(over)
+        return intent
+
+    def test_flow_state_and_intent_validate(self):
+        root = self._mk({
+            "AGENTS.md": GOOD_BLOCK,
+            ".orchestrator/control/state.json": json.dumps(self._flow_state()),
+            ".orchestrator/control/intents.jsonl":
+                json.dumps(self._flow_intent()) + "\n",
+        })
+        r = cpv.validate_root(
+            root,
+            state_path=os.path.join(root, ".orchestrator/control/state.json"),
+            intents_path=os.path.join(root,
+                                      ".orchestrator/control/intents.jsonl"),
+        )
+        self.assertTrue(r.ok, msg=r.render())
+
+    def test_every_flow_role_is_a_valid_intent_target(self):
+        for role in ("flow_plan", "flow_plan_review", "flow_deliver",
+                     "flow_qa"):
+            root = self._mk({
+                "AGENTS.md": GOOD_BLOCK,
+                ".orchestrator/control/intents.jsonl":
+                    json.dumps(self._flow_intent(requires_role=role)) + "\n",
+            })
+            r = cpv.validate_root(
+                root,
+                intents_path=os.path.join(
+                    root, ".orchestrator/control/intents.jsonl"),
+            )
+            self.assertTrue(r.ok, msg=f"{role}: {r.render()}")
+
+    def test_unknown_orchestration_mode_fails_closed(self):
+        root = self._mk({
+            "AGENTS.md": GOOD_BLOCK,
+            ".orchestrator/control/intents.jsonl": json.dumps(
+                self._flow_intent(orchestration_mode="flow2")) + "\n",
+        })
+        r = cpv.validate_root(
+            root,
+            intents_path=os.path.join(root,
+                                      ".orchestrator/control/intents.jsonl"),
+        )
+        self.assertFalse(r.ok)
+        self.assertIn("control_plane_schema_invalid", r.rules_fired)
+
+    def test_mode_is_not_topology_flow_delivery_mode_rejected(self):
+        # delivery_mode is the LEGACY topology enum — "flow" must never be
+        # smuggled in as a topology value (PLAN §5.5: 模式与拓扑不混淆).
+        root = self._mk({
+            "AGENTS.md": GOOD_BLOCK,
+            ".orchestrator/control/intents.jsonl": json.dumps(
+                self._flow_intent(delivery_mode="flow")) + "\n",
+        })
+        r = cpv.validate_root(
+            root,
+            intents_path=os.path.join(root,
+                                      ".orchestrator/control/intents.jsonl"),
+        )
+        self.assertFalse(r.ok)
+        self.assertIn("control_plane_schema_invalid", r.rules_fired)
+
+    def test_flow_docs_are_forbidden_default_loads(self):
+        for doc in ("aidazi/process/flow-loop.md",
+                    "aidazi/governance/flow-governance.md"):
+            bad = GOOD_BLOCK.replace(
+                "  - charter.yaml\n",
+                f"  - charter.yaml\n  - {doc}\n",
+            )
+            root = self._mk({"AGENTS.md": bad})
+            r = cpv.validate_root(root)
+            self.assertFalse(r.ok, doc)
+            self.assertIn("control_plane_forbidden_default_load",
+                          r.rules_fired)
+
+    def test_flow_intent_loading_flow_docs_fails(self):
+        root = self._mk({
+            "AGENTS.md": GOOD_BLOCK,
+            ".orchestrator/control/intents.jsonl": json.dumps(
+                self._flow_intent(
+                    loaded_refs=["aidazi/governance/flow-governance.md"]),
+            ) + "\n",
+        })
+        r = cpv.validate_root(
+            root,
+            intents_path=os.path.join(root,
+                                      ".orchestrator/control/intents.jsonl"),
+        )
+        self.assertFalse(r.ok)
+        self.assertIn("control_plane_forbidden_default_load", r.rules_fired)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

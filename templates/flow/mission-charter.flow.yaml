@@ -1,0 +1,114 @@
+# mission-charter.flow.yaml — FLOW-MODE charter template (experimental).
+# flow-orchestration PLAN §5.4; schema: schemas/mission-charter.schema.json
+# (orchestration_mode: flow branch). Validate before use:
+#     python engine-kit/validators/charter_validator.py <your-charter>.yaml
+#
+# Flow is the charter-explicit opt-in 4-agent chain (plan → plan-review →
+# HUMAN plan signoff → deliver → qa/triage loop → HUMAN ship signoff), driven by
+# the flow engine (engine-kit/flow/) — the legacy delivery engine REFUSES a flow
+# charter at every entrypoint. The 9 flow MANDATORY_CHECKPOINTS fire IMPLICITLY
+# (they are not — and cannot be — enumerated or toggled here; any of the four
+# bypass shapes is rejected by charter_validator):
+#   1. mission_start                — flow charter + requirement snapshot ready, before the first spawn
+#   2. plan_review_nonconvergence   — review round threshold (default 8) or same-P0 3 rounds alive
+#   3. plan_signoff                 — human signs the plan (--sign-plan) before any deliver
+#   4. scope_deviation              — scope_guard hit / self-reported out-of-envelope change
+#   5. forbidden_list_redline       — deliver/triage scope gate classifies a Tier-0
+#                                     (protected-baseline) hit; revert/abort ONLY
+#   6. deliver_gate_hard_fail       — eval gate failed after the single retry, or any
+#                                     flow spawn hard-faults (adapter/schema/fingerprint)
+#   7. qa_triage_deadlock           — QA re-raises a rejected finding (contested), or
+#                                     the QA loop dry-stops with open blocking findings
+#   8. qa_round_cap_exceeded        — open blocking findings past the QA round cap
+#   9. flow_ship_signoff            — human ships (--sign-ship; v1 has NO auto-ship)
+# Canonical trigger/action/resume definitions: process/flow-loop.md §4.3.
+
+orchestration_mode: flow
+
+mission:
+  id: FLOW-EXAMPLE-001
+  goal: One-line user-facing goal the plan document elaborates and the QA agent verifies.
+
+autonomy:
+  level: human_in_the_loop
+  approved_scope:
+    # Flow needs NO subsprint_sequence — the HUMAN-SIGNED PLAN.md is the sole
+    # scope authority (its scope.do_not_touch feeds the mechanical scope guard).
+    explicitly_out_of_scope: []
+  auto_pass_rules:
+    # Flow has exactly two human gates (plan_signoff, flow_ship_signoff); a clean
+    # pass NEVER auto-advances past them (validator ERROR if set true).
+    clean_pass_auto_advance: false
+
+budget:
+  # Subscription-billed harnesses (codex) report no USD — wall-clock is the
+  # reliable ceiling (PLAN §7.6).
+  max_api_usd: 50
+  max_fix_rounds_total: 6
+  max_wall_clock_minutes: 480
+
+tooling:
+  # Author roles: Claude Code / Anthropic.
+  plan:
+    agent_kind: claude_code
+    harness: claude_code
+    provider: anthropic
+    model: claude-opus-4-8
+    sandbox: read_only          # the ENGINE writes PLAN.md; the agent only returns it
+    reasoning_effort: high
+  deliver:
+    agent_kind: claude_code
+    harness: claude_code
+    provider: anthropic
+    model: claude-opus-4-8
+    sandbox: workspace_write
+    timeout_seconds: 3600       # a real full-plan implementation session runs long
+    # REQUIRED for claude_code writers: a headless session auto-denies Bash
+    # without an explicit grant (workspace_write covers only file edits) —
+    # with no tools the deliverer cannot run gates or commit, and the engine
+    # REFUSES the spawn fail-closed before spending a session.
+    tools: [Bash, Read, Edit, Write, Glob, Grep]
+  # Checker roles: Codex / OpenAI — DIFFERENT harness AND model than the author
+  # they judge (validator ERROR otherwise; unprovable independence is also an ERROR).
+  plan_review:
+    agent_kind: codex
+    harness: codex
+    provider: openai
+    model: gpt-5.6-sol
+    sandbox: read_only
+    reasoning_effort: xhigh
+    nonconvergence_review_threshold: 8
+  qa:
+    agent_kind: codex
+    harness: codex
+    provider: openai
+    model: gpt-5.6-terra        # ≠ plan_review's model is not required; ≠ deliver's IS
+    sandbox: workspace_write
+    timeout_seconds: 3600
+    # QA may write ONLY under these globs (post-hoc fail-closed guard per round;
+    # the engine adds its own report-dir glob). Must be disjoint from do_not_touch
+    # and from functional-code directories; '**'/root globs are rejected.
+    write_allowlist:
+      - e2e/**
+      - playwright.config.*
+      - scripts/verify/**
+      - docs/qa-reports/**
+    # REQUIRED: the charter's DECLARED functional-code protected surface, on top
+    # of the engine's protected set (signed PLAN, ledger, signoff, state dirs).
+    # MUST cover the product's functional source roots — src/**, app/**, lib/**
+    # as applicable to YOUR repo; a flow charter without it does not validate,
+    # and no write_allowlist entry may semantically intersect it.
+    do_not_touch:
+      - src/**
+    loop:
+      max_rounds: 3             # hard-bounded 1..3; past it = qa_round_cap_exceeded (human)
+  # The deterministic eval gate the ENGINE runs after deliver and after every
+  # triage fix (one retry, then deliver_gate_hard_fail). CWD = the artifacts dir,
+  # so repo-anchored commands must cd "$EVAL_REPO_DIR" first.
+  eval:
+    cmd: cd "$EVAL_REPO_DIR" && npm test
+    timeout_seconds: 1800
+
+# Custom ADDITIVE checkpoints only (the 9 flow defaults above fire regardless and
+# cannot be removed, emptied, disabled, or overridden).
+mandatory_checkpoints_added: []

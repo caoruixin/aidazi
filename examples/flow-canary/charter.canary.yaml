@@ -1,0 +1,68 @@
+# Flow canary charter — real adapters (env-gated; see README.md).
+# Derived from templates/flow/mission-charter.flow.yaml; kept minimal + cheap.
+orchestration_mode: flow
+
+mission:
+  id: FLOW-CANARY-01
+  goal: Extend src/calc.py with sub() and safe div() plus a unittest suite, per docs/requirement.md.
+
+autonomy:
+  level: human_in_the_loop
+  approved_scope:
+    explicitly_out_of_scope: []
+  auto_pass_rules:
+    clean_pass_auto_advance: false
+
+budget:
+  max_api_usd: 20
+  max_fix_rounds_total: 6
+  max_wall_clock_minutes: 120
+
+tooling:
+  plan:
+    agent_kind: claude_code
+    harness: claude_code
+    provider: anthropic
+    model: claude-opus-4-8
+    sandbox: read_only
+    reasoning_effort: high
+  deliver:
+    agent_kind: claude_code
+    harness: claude_code
+    provider: anthropic
+    model: claude-opus-4-8
+    sandbox: workspace_write
+    timeout_seconds: 1800
+    # claude_code writers NEED an explicit tool grant (headless Bash is
+    # auto-denied otherwise; the engine refuses an empty grant pre-spawn).
+    tools: [Bash, Read, Edit, Write, Glob, Grep]
+  plan_review:
+    agent_kind: codex
+    harness: codex
+    provider: openai
+    model: gpt-5.6-sol
+    sandbox: read_only
+    reasoning_effort: xhigh
+    nonconvergence_review_threshold: 8
+  qa:
+    agent_kind: codex
+    harness: codex
+    provider: openai
+    model: gpt-5.6-terra
+    sandbox: workspace_write
+    timeout_seconds: 1800
+    # qa-artifacts/** (NOT tests/qa/**): the eval gate collects `tests/` —
+    # a QA-writable dir inside the eval-collection root would let QA-written
+    # files flip the gate (governance §8 eval-collection rule).
+    write_allowlist:
+      - qa-artifacts/**
+      - docs/qa-reports/**
+    do_not_touch:
+      - src/**
+    loop:
+      max_rounds: 3
+  eval:
+    cmd: cd "$EVAL_REPO_DIR" && python3 -m unittest discover -s tests -v
+    timeout_seconds: 600
+
+mandatory_checkpoints_added: []

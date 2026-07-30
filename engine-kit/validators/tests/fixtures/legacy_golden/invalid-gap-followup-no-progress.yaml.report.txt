@@ -1,0 +1,6 @@
+[ERROR] structural: 'mission' is a required property @ <root>
+[ERROR] structural: 'autonomy' is a required property @ <root>
+[ERROR] structural: 'budget' is a required property @ <root>
+[ERROR] structural: 'tooling' is a required property @ <root>
+[ERROR] structural: Additional properties are not allowed ('campaign_id', 'gap_followup', 'goal', 'milestones' were unexpected) @ <root>
+5 error(s), 0 warning(s).

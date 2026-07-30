@@ -116,6 +116,23 @@ flowchart TB
     SB --> CL
 ```
 
+### 2.2b Flow mode (experimental)
+
+**Flow mode** is a charter-explicit **opt-in alternative chain** (`orchestration_mode: flow`) for the era where one coding-agent session can implement a whole plan: **4 roles + 2 human gates**, no milestone/sub-sprint split. It productizes a manually-proven workflow (10+ features shipped by hand-orchestrating the same loop): the engine takes over the 400-1100 lines of round state a human used to re-paste every round.
+
+```mermaid
+flowchart LR
+    P["Flow Plan Agent<br/>(drafts the full plan)"] <-->|"rounds to PASS"| PR["Flow Plan-Review Agent<br/>(adversarial, diff. model)"]
+    PR --> G1["👤 Gate 1: plan signoff<br/>(--sign-plan)"]
+    G1 --> D["Flow Deliver Agent (Implementer)<br/>(implements the WHOLE signed plan)"]
+    D <-->|"QA rounds ≤ 3<br/>(triage + fix)"| QA["Flow QA Agent<br/>(independent, diff. model)"]
+    QA --> G2["👤 Gate 2: ship signoff<br/>(--sign-ship)"]
+```
+
+- **When to choose flow vs the 5-role chain**: flow fits a **single coherent envelope** a strong agent can implement in one long session against one reviewed plan — and you want plan-level (not milestone-level) human control. Keep the 5-role delivery/campaign chain for multi-milestone programs, long-horizon roadmaps, campaign automation, or where the sub-sprint cadence and per-milestone Acceptance are the point. The two chains never mix: legacy entrypoints refuse a flow charter and vice versa.
+- **Opt-in + experimental status**: absent `orchestration_mode: flow`, nothing changes — byte-identically. Flow's governance lives OUTSIDE the constitution in `governance/flow-governance.md` (experimental; the 5-role chain remains the v4 constitution's only universal chain; folding flow into the constitution is a future v5-major event). Process doc: `process/flow-loop.md`. Engine: `engine-kit/flow/`. First run: [`FLOW-FIRST-RUN.md`](FLOW-FIRST-RUN.md).
+- **What stays hard**: two blocking human gates; independent judges (different harness AND model, validator-enforced); a mechanical scope guard over the signed plan's `do_not_touch` + protected surfaces; per-round QA write-allowlist enforcement; engine-derived (never self-reported) blocking counts; a hash-chained audit spine.
+
 ### 2.3 Supporting components
 
 - **Control Plane** — the *default* session a fresh coding agent lands in: a lightweight NL command surface **in front of** the chain (not a sixth role). It classifies a request into a routing class, records a schema-valid intent, and dispatches/resumes the right role or runner. It **never** signs artifacts, writes verdicts, or routes around checkpoints.

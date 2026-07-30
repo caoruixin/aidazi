@@ -1,0 +1,4 @@
+[ERROR] harness_provider_mismatch: role 'research' (effective harness 'claude_code') is provider-locked to 'anthropic' but provider is 'openai' (role-configuration-contract.md §1) @ tooling.research.provider
+[ERROR] capability_ref_provider_mismatch: role 'research' declares provider 'openai' but capability_ref 'anthropic-opus-judge' is provider 'anthropic'; the ref must match the role's declared (provider, model) (role-configuration-contract.md §5) @ tooling.research.provider
+[WARN ] connector_catalog_absent: role 'acceptance' grants connectors but connectors/registry.yaml is absent; catalog cross-reference skipped (binding-level checks still applied; default-deny unaffected) @ tooling.acceptance.connectors
+2 error(s), 1 warning(s).

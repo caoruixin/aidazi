@@ -166,6 +166,39 @@ TASK_SCOPED_COLD_START: dict = {
     ],
 }
 
+#: Flow-mode roles (flow-orchestration PLAN §5.3-bis; internal flow_* keys per the
+#: effective_role_config descriptor registry — drift-guard-tested against it).
+#: G3 REAL cold-start sets (PLAN §5.1: trio + role card + the compact-prompt
+#: template mirror + necessary templates, DELIBERATELY SMALL): the governance trio
+#: is prepended by role_cold_start_roots for every role; each flow role then loads
+#: its card + the template mirroring its engine-projected compact prompt (the
+#: dispatched prompt itself is run-dynamic — see DYNAMIC_COLDSTART). flow_plan
+#: additionally loads the 11-section plan skeleton it authors against.
+#: governance/flow-governance.md is an ON-DEMAND pointer in every card, NOT a
+#: cold-start load (matching PLAN §5.1's deliberate-small list — its substance
+#: reaches judge spawns via the projected severity-rubric/boundary blocks).
+FLOW_ROLES: tuple = ("flow_plan", "flow_plan_review", "flow_deliver", "flow_qa")
+_FLOW_ROLE_COLD_START: dict = {
+    "flow_plan": [
+        ("role-cards/flow/plan-agent.md", "role_card"),
+        ("templates/flow/compact-plan-prompt.md", "briefing"),
+        ("templates/flow/flow-plan-doc.md", "briefing"),
+    ],
+    "flow_plan_review": [
+        ("role-cards/flow/plan-review-agent.md", "role_card"),
+        ("templates/flow/compact-plan-review-prompt.md", "briefing"),
+    ],
+    "flow_deliver": [
+        ("role-cards/flow/flow-deliver-agent.md", "role_card"),
+        ("templates/flow/compact-flow-deliver-prompt.md", "briefing"),
+    ],
+    "flow_qa": [
+        ("role-cards/flow/qa-agent.md", "role_card"),
+        ("templates/flow/compact-qa-prompt.md", "briefing"),
+    ],
+}
+ROLE_COLD_START.update(_FLOW_ROLE_COLD_START)
+
 #: CONDITIONAL hard-constraint source (NOT in the skills-off baseline above). All five
 #: role cards mandate loading ``process/role-skill-model.md`` when the role's skills are
 #: active (acceptance-agent.md:253, dev-agent.md:156, research-agent.md:181,
@@ -202,9 +235,18 @@ DYNAMIC_COLDSTART: dict = {
                "eval/bad_cases/* (§2.4)"],
     "acceptance": ["adopter inputs: research-brief closure_contract, dev F5 evidence "
                    "artifacts, latest codex-findings, prior acceptance reports (§2.5)"],
+    # Flow mode (PLAN §5.3-bis) — run-dynamic inputs the engine projects per spawn.
+    "flow_plan": ["requirement snapshot, round ledger + latest plan-review verdict "
+                  "(revision rounds), granted skill bodies (flow PLAN §4.2)"],
+    "flow_plan_review": ["signed requirement snapshot, the plan document under review, "
+                         "round-history projection (flow PLAN §4.2)"],
+    "flow_deliver": ["signed PLAN.md (+sha), locked_decisions/do_not_touch/offline-gates "
+                     "projection, qa_round_context on triage (flow PLAN §4.2)"],
+    "flow_qa": ["signed PLAN.md (the requirement doc), env_fixtures + allowlist + "
+                "reverify_round_context projections (flow PLAN §4.2)"],
 }
 
-ROLES: tuple = ("research", "deliver", "dev", "review", "acceptance")
+ROLES: tuple = ("research", "deliver", "dev", "review", "acceptance") + FLOW_ROLES
 
 #: Δ-19 Phase 2-β — RUN-DYNAMIC acceptance artifacts (the per-milestone requirement-context
 #: source facts + the derived gap_report + the functional checklist). These are RESOLVER-BOUND

@@ -1,0 +1,313 @@
+# Constraint inventory — governance/flow-governance.md (flow-mode governance:
+# opt-in scope, roles/surfaces, the two human gates, F#1-F#6 role-boundary
+# invariants, the 9 flow MANDATORY_CHECKPOINTS' non-bypass, severity rubric,
+# anti-patterns, honest limits).
+# WP-EQ row schema: {id, anchor, statement, roles, condition, current_enforcement, notes?}.
+# Enforcement-ref grammar note: `flow:` refs are dotted paths into engine-kit/flow/
+# (module[.Class].symbol); kernel_equivalence resolves the LAST identifier against
+# the flow-engine corpus ONLY. This file is NOT in _kernel_coverage.yaml
+# source_files — the constitution-core coverage scope is constitution-only.
+- id: fg-1-optin-mode-dispatch
+  anchor: 'governance/flow-governance.md §1'
+  statement: 'Flow mode MUST run only where the mission charter explicitly declares orchestration_mode: flow (under the orchestration_flow_mode capability); an absent mode or delivery selects the legacy chain byte-identically, and an unknown mode value MUST fail closed to the strictest interpretation.'
+  roles: [orchestrator]
+  condition: charter_validation
+  current_enforcement: 'validator:_orchestration_mode'
+  notes: 'Mode dispatch is fail-closed on unknown values; checkpoint sets and semantic checks are selected per mode (CHECKPOINTS_BY_MODE).'
+- id: fg-1-chains-mutual-refusal
+  anchor: 'governance/flow-governance.md §1'
+  statement: 'The two chains MUST never mix: every public legacy execution entrypoint MUST refuse a flow charter, and the flow engine MUST refuse a non-flow charter at fresh start and at resume.'
+  roles: [orchestrator]
+  condition: run_entry
+  current_enforcement: 'driver:_reject_flow_charter'
+  notes: 'Shared rejection helper in engine-kit/scheduling/run_loop.py, called at all three public legacy entrypoints (the PLAN §2 decision-1 exemption); flow side: FlowEngine run/resume preflight rejects mode != flow. Schema discriminator + validator:_check_flow_tooling_exclusivity enforce the tooling-shape half.'
+- id: fg-1-universal-chain-unchanged
+  anchor: 'governance/flow-governance.md §1'
+  statement: 'Flow governance MUST NOT amend, weaken, or reinterpret the constitution: the five-role chain remains the only universal chain, the constitution governs on any perceived conflict, and merging this document into the constitution plus hard-registry entry is the v5-major promotion event with a migration guide at that time.'
+  roles: [orchestrator, customer]
+  condition: always
+  current_enforcement: none-judgment
+  notes: 'Versioning-contract stance; mechanically supported only insofar as flow requires explicit opt-in (fg-1-optin-mode-dispatch) and constitution.md is untouched by the flow delivery.'
+- id: fg-2-flow-tooling-surface
+  anchor: 'governance/flow-governance.md §2'
+  statement: 'A flow charter MUST route exactly tooling.{plan, plan_review, deliver, qa, eval} — eval included because the deliver-side and triage-side eval gates run tooling.eval.cmd; legacy-only tooling keys are validation errors in flow mode and flow-only keys are errors in a delivery charter.'
+  roles: [orchestrator]
+  condition: charter_validation
+  current_enforcement: 'validator:_check_flow_tooling_exclusivity'
+- id: fg-2-read-only-roles-pinned
+  anchor: 'governance/flow-governance.md §2'
+  statement: 'The flow_plan and flow_plan_review sandboxes are PINNED to read_only; any other declared sandbox value for those roles MUST be rejected as a validation ERROR — the engine writes every flow artifact, read-only roles produce verdicts only.'
+  roles: [flow_plan, flow_plan_review]
+  condition: charter_validation
+  current_enforcement: 'validator:_check_flow_read_only_roles'
+  notes: 'read_only is permission-level, not an OS boundary — honest limit recorded in §8.'
+- id: fg-2-structured-verdicts-only
+  anchor: 'governance/flow-governance.md §2'
+  statement: 'Every flow role output MUST validate against its verdict schema; a schema-invalid verdict is a hard gate failure at the consuming step and MUST never be repaired, coerced, or partially accepted.'
+  roles: [flow_plan, flow_plan_review, flow_deliver, flow_qa]
+  condition: verdict_consume
+  current_enforcement: 'flow:engine.FlowEngine._spawn'
+  notes: 'The spawn boundary validates the parsed verdict against the schema key registered for the role; failure raises gate_hard_fail.'
+- id: fg-2-skill-mount-fail-closed
+  anchor: 'governance/flow-governance.md §2'
+  statement: 'Plan-requested skills MUST come from the closed catalog (cap 4) and be fail-closed validated — unknown, charter-disabled, or role-incompatible ids are rejected and recorded; judge/gate skills MUST NOT mount on author roles, and NO grant ever mounts on qa or plan_review.'
+  roles: [flow_plan, flow_deliver, flow_qa, flow_plan_review]
+  condition: plan_verdict_consume
+  current_enforcement: 'flow:skills_select.validate_requested_skills'
+  notes: 'Accepted grants enter the per-role effective skill hashes frozen by gate 1 (fg-3-signoff-digest-basis); grants apply to plan revisions + deliver/triage only.'
+- id: fg-2-deliver-distinct-naming
+  anchor: 'governance/flow-governance.md §2'
+  statement: 'Prose, prompts, and role cards MUST qualify which Deliver they mean — "Flow Deliver (Implementer)" writes code, the delivery chain Deliver (Tech Lead) does not implement; an unqualified "Deliver" in a flow context is a doc bug.'
+  roles: [flow_deliver, deliver]
+  condition: doc_authoring
+  current_enforcement: none-judgment
+- id: fg-3-gate1-before-deliver
+  anchor: 'governance/flow-governance.md §3'
+  statement: 'Nothing implementation-side may happen before the human plan signoff: plan review must PASS at engine-derived blocking 0, the flow pauses rc10, and only the human --sign-plan act (recomputed live as signed) unlocks deliver.'
+  roles: [customer, flow_deliver]
+  condition: plan_signoff_gate
+  current_enforcement: 'flow:signoff.plan_signoff_status'
+  notes: 'Status is recomputed from live inputs on every call — signed/stale/unsigned; the resume path after --sign-plan IS the freshness gate.'
+- id: fg-3-signoff-digest-basis
+  anchor: 'governance/flow-governance.md §3'
+  statement: 'The plan-signoff base digest MUST freeze {flow_id, PLAN document sha256, requirement snapshot sha256, charter hash, per-role effective skill hashes} — a post-sign change to any input goes stale, not silently live.'
+  roles: [customer, orchestrator]
+  condition: plan_signoff_gate
+  current_enforcement: 'flow:signoff.compute_signed_scope_hash'
+- id: fg-3-stale-signoff-fail-closed
+  anchor: 'governance/flow-governance.md §3'
+  statement: 'Every post-sign spawn, every eval-gate run, and every terminal transition MUST first re-derive the signoff digest from live inputs and compare; any drift means STALE and the flow fails closed into the plan_signoff checkpoint — a stale signoff never advances anything.'
+  roles: [orchestrator]
+  condition: post_signoff
+  current_enforcement: 'flow:engine.FlowEngine._assert_signoff_fresh'
+- id: fg-3-authority-delta-chain
+  anchor: 'governance/flow-governance.md §3'
+  statement: 'Post-sign authority changes (allowlist extension, scope extension, skill grants) MUST happen only as human-signed deltas appended to an ordered chain — each delta binds the previous digest, the effective authority is the chain head, and appending a delta invalidates any ship decision authored against the old head.'
+  roles: [customer, orchestrator]
+  condition: post_signoff
+  current_enforcement: 'flow:signoff.append_delta'
+- id: fg-3-gate2-human-ship-only
+  anchor: 'governance/flow-governance.md §3'
+  statement: 'Flow MUST NEVER auto-ship in v1: the ship gate blocks rc10; only the human ship decision ends the flow in done, and no_ship halts with a recorded rationale.'
+  roles: [customer, orchestrator]
+  condition: ship_gate
+  current_enforcement: 'flow:qa_loop.QALoop.step_ship_signoff'
+- id: fg-3-ship-five-bindings
+  anchor: 'governance/flow-governance.md §3'
+  statement: 'A ship decision MUST bind five live values — the effective signoff digest (delta-chain head), final_head{oid, ref}, the PLAN sha, the ledger digest, and the RESULTS sha — and ingestion MUST re-verify all five against live state before the decision is journaled.'
+  roles: [customer, orchestrator]
+  condition: ship_gate
+  current_enforcement: 'flow:qa_loop.QALoop.validate_ship'
+- id: fg-3-ship-clean-worktree
+  anchor: 'governance/flow-governance.md §3'
+  statement: 'Ship signing MUST require a worktree clean except QA-allowlisted evidence artifacts and RESULTS.md itself — an uncommitted tracked edit is invisible to the five bindings, so its presence refuses the signing act until committed or reverted.'
+  roles: [customer, orchestrator]
+  condition: ship_gate
+  current_enforcement: 'flow:qa_loop.assert_ship_worktree_clean'
+  notes: 'Asserted on the --sign-ship authoring path and re-checked on the ingestion/consume path.'
+- id: fg-3-spawn-legitimacy
+  anchor: 'governance/flow-governance.md §3'
+  statement: 'Only the flow engine spawns flow roles, from its own state machine: plan MUST NOT spawn its reviewer, deliver/plan MUST NOT spawn QA, and a verdict produced anywhere other than the engine-dispatched spawn for the current state is INVALID with no ingestion path.'
+  roles: [flow_plan, flow_plan_review, flow_deliver, flow_qa]
+  condition: spawn
+  current_enforcement: 'flow:engine.FlowEngine._spawn'
+  notes: 'Structural: the engine only consumes the structured output of the spawn it dispatched. The human half — not laundering an out-of-band verdict in via a checkpoint decision — is judgment.'
+- id: fg-4-f1-fresh-self-contained
+  anchor: 'governance/flow-governance.md §4 F#1'
+  statement: 'Every flow spawn MUST be a fresh adapter session driven by an engine-projected self-contained prompt; cross-role information travels ONLY through repository artifacts (requirement snapshot, signed PLAN, ledger, verdicts, checkpoint documents) — no chat backchannel exists between roles.'
+  roles: [flow_plan, flow_plan_review, flow_deliver, flow_qa]
+  condition: spawn
+  current_enforcement: 'flow:engine.FlowEngine._spawn'
+  notes: 'Prompt projections are pure functions of engine-passed state (prompts.py, golden-tested); each spawn is a fresh adapter subprocess.'
+- id: fg-4-f2-review-independence
+  anchor: 'governance/flow-governance.md §4 F#2'
+  statement: 'The plan reviewer effective harness AND model MUST both differ from the plan agent, and both sides MUST be declared — an unprovable independence claim is a validation ERROR, not a warning.'
+  roles: [flow_plan_review, flow_plan]
+  condition: charter_validation
+  current_enforcement: 'validator:_check_flow_independence_pair'
+- id: fg-4-f2-strict-findings-grammar
+  anchor: 'governance/flow-governance.md §4 F#2'
+  statement: 'Plan-review findings MUST use the strict severity grammar with stable finding ids across rounds; the verdict shape (id, severity, evidence, rationale, claim_verified, category) is schema-enforced.'
+  roles: [flow_plan_review]
+  condition: review_round
+  current_enforcement: 'schema:flow/flow-plan-review-verdict.schema.json'
+- id: fg-4-f2-plan-only-judge
+  anchor: 'governance/flow-governance.md §4 F#2'
+  statement: 'The plan reviewer judges ONLY the plan document against the requirement snapshot and prior rounds, and MUST NOT re-raise a finding recorded as resolved unless it presents new evidence.'
+  roles: [flow_plan_review]
+  condition: review_round
+  current_enforcement: none-judgment
+  notes: 'The projected prompt carries the folded ledger + finding-id stability contract; adherence is judgment.'
+- id: fg-4-f3-signed-envelope-only
+  anchor: 'governance/flow-governance.md §4 F#3'
+  statement: 'The deliver handler first act MUST be the signoff freshness assertion — no implementation before gate 1 — and the signed PLAN is the ONLY scope envelope for deliver and triage work.'
+  roles: [flow_deliver]
+  condition: deliver_entry
+  current_enforcement: 'flow:deliver.DeliverStep.step_deliver'
+  notes: 'Entry calls engine._assert_signoff_fresh(); a stale/unsigned signoff fires plan_signoff and nothing is spawned.'
+- id: fg-4-f3-plan-commit-manifest
+  anchor: 'governance/flow-governance.md §4 F#3'
+  statement: 'The engine PLAN audit commit MUST pin the exact materialized file manifest (state.plan_doc.files, path to sha256): workspace clean except exactly that manifest, every file re-verified byte-exact, an isolated index, and a changed-path set equal to the manifest — all before any deliver baseline is recorded.'
+  roles: [orchestrator]
+  condition: deliver_entry
+  current_enforcement: 'flow:deliver.DeliverStep._run_plan_commit_effect'
+  notes: 'Effect-journaled (intent -> execute -> post-verify -> done); crash reconciliation redoes/skips/escalates by fingerprint.'
+- id: fg-4-f3-mechanical-scope-gate
+  anchor: 'governance/flow-governance.md §4 F#3'
+  statement: 'The scope guard MUST mechanically check the FULL change set — committed range plus staged/unstaged/untracked, renames both sides, symlink and gitlink changes as automatic violations — against do_not_touch plus protected surfaces, on the first deliver AND every triage round, over the per-operation delta AND the cumulative delta; violations fire BEFORE the eval gate and before any QA round, classified by tier — charter-scope hits fire scope_deviation, protected-baseline hits fire forbidden_list_redline.'
+  roles: [flow_deliver, orchestrator]
+  condition: deliver_or_triage_change
+  current_enforcement: 'flow:scope_guard.check_scope'
+  notes: 'The tier classification itself is rowed as fg-5-redline-classification (flow:scope_guard.redline_hits); the fire site is deliver.DeliverStep.fire_scope_checkpoint, shared by the deliver and triage gates.'
+- id: fg-4-f3-pre-epoch-gate
+  anchor: 'governance/flow-governance.md §4 F#3'
+  statement: 'A baseline re-epoch (newly committed plan version after re-scope/re-sign) MUST be admitted only after the pre-epoch delta old_baseline..HEAD passes the scope gate under the live envelope, and protected surfaces are NEVER epoch-relative — they bind absolutely regardless of baseline moves.'
+  roles: [orchestrator]
+  condition: envelope_re_epoch
+  current_enforcement: 'flow:deliver.DeliverStep._pre_epoch_scope_gate'
+- id: fg-4-f4-qa-independence
+  anchor: 'governance/flow-governance.md §4 F#4'
+  statement: 'The QA agent effective harness AND model MUST both differ from the deliver agent — sameness or unprovability is a validation ERROR with no warning tier.'
+  roles: [flow_qa, flow_deliver]
+  condition: charter_validation
+  current_enforcement: 'validator:_check_flow_independence_pair'
+- id: fg-4-f4-per-round-write-gate
+  anchor: 'governance/flow-governance.md §4 F#4'
+  statement: 'QA may write ONLY inside the charter write_allowlist plus the engine report directory; the post-round gate MUST cover staged, unstaged, untracked, rename, symlink, gitlink, and unexpected-commit changes fail-closed, with the protected surfaces excluded from any allowance.'
+  roles: [flow_qa]
+  condition: qa_round
+  current_enforcement: 'flow:allowlist.check_qa_writes'
+- id: fg-4-f4-round-baseline-exemption
+  anchor: 'governance/flow-governance.md §4 F#4'
+  statement: 'Each QA round MUST record a clean-workspace baseline whose ONLY exemption is uncommitted QA-allowlisted evidence artifacts, with untracked exempt artifacts inventoried path-to-content-sha so a later revert to the baseline is reproducible.'
+  roles: [flow_qa, orchestrator]
+  condition: qa_round
+  current_enforcement: 'flow:allowlist.capture_round_baseline'
+  notes: 'Rationale: an all-rejected triage changes nothing, so demanding full cleanliness would wedge every round after the first QA write; the fingerprint still hashes the full workspace.'
+- id: fg-4-f4-head-equality-twice
+  anchor: 'governance/flow-governance.md §4 F#4'
+  statement: 'HEAD equality against the round baseline — head_oid AND symbolic_ref — MUST be asserted BEFORE the QA spawn and AGAIN after it before the verdict is consumed; backward reset, rewritten history, detached HEAD, and same-OID branch switches are all refused.'
+  roles: [flow_qa, orchestrator]
+  condition: qa_round
+  current_enforcement: 'flow:allowlist.assert_head_equals_baseline'
+- id: fg-4-f4-quarantine-epoch-stamp
+  anchor: 'governance/flow-governance.md §4 F#4'
+  statement: 'A violating QA round verdict MUST be quarantined under a workspace-epoch stamp — after ANY workspace movement the stamp no longer matches and re-consumption is refused; release happens only through the explicit human decision (revert honoring the exempt-artifact inventory, or a signed extend_allowlist delta after which the guard re-runs clean) — the engine never reverts silently.'
+  roles: [flow_qa, customer, orchestrator]
+  condition: qa_allowlist_violation
+  current_enforcement: 'flow:qa_loop.QALoop.step_qa'
+  notes: 'Quarantine stamp check + release path in step_qa (_quarantine_stamp_diff/_load_quarantined); revert executor = qa_loop.QALoop.exec_revert_and_resume.'
+- id: fg-4-f4-qa-execution-grounded
+  anchor: 'governance/flow-governance.md §4 F#4'
+  statement: 'QA MUST NOT edit functional code (findings only) and MUST report only what it actually verified by execution, including investigated false positives.'
+  roles: [flow_qa]
+  condition: qa_round
+  current_enforcement: none-judgment
+  notes: 'The write gate (fg-4-f4-per-round-write-gate) is the mechanical catch for the edit half; the mandatory repro is schema-enforced (fg-7-inspection-verification); the honesty half is judgment.'
+- id: fg-4-f5-triage-sole-author
+  anchor: 'governance/flow-governance.md §4 F#5'
+  statement: 'The deliver agent in triage mode is the ONLY author of finding dispositions; every open blocking finding MUST receive a disposition, and a missing disposition or one naming an unknown finding id is a gate failure.'
+  roles: [flow_deliver]
+  condition: triage_round
+  current_enforcement: 'flow:qa_loop.QALoop.step_triage'
+  notes: 'Fail-closed disposition application also refuses triage overwrites of human-owned contested/resolved statuses.'
+- id: fg-4-f5-rejection-rationale
+  anchor: 'governance/flow-governance.md §4 F#5'
+  statement: 'A triage rejection REQUIRES a written rationale, recorded in the ledger — a bare rejection is schema-invalid.'
+  roles: [flow_deliver]
+  condition: triage_round
+  current_enforcement: 'schema:flow/flow-triage-verdict.schema.json'
+- id: fg-4-f5-contested-escalation
+  anchor: 'governance/flow-governance.md §4 F#5'
+  statement: 'When QA next round re-raises a rejected finding its status becomes contested and the qa_triage_deadlock checkpoint MUST escalate to per-finding human arbitration; triage can never overwrite the human-owned contested/resolved statuses.'
+  roles: [flow_qa, flow_deliver, customer]
+  condition: qa_round
+  current_enforcement: 'flow:qa_loop.QALoop.step_qa'
+  notes: 'Contested detection + deadlock fire in step_qa; the arbitration decision is validated per finding by qa_loop.QALoop.validate_arbitrate.'
+- id: fg-4-f6-transitive-inheritance
+  anchor: 'governance/flow-governance.md §4 F#6'
+  statement: 'Any helper, sub-agent, script, or tool a flow role engages operates under that role FULL boundary set; a role MUST NOT obtain indirectly what these invariants deny it directly — delegation never launders a prohibition.'
+  roles: [flow_plan, flow_plan_review, flow_deliver, flow_qa]
+  condition: always
+  current_enforcement: none-judgment
+- id: fg-5-nine-declared-nonbypass
+  anchor: 'governance/flow-governance.md §5'
+  statement: 'A flow charter MUST declare all nine flow MANDATORY_CHECKPOINTS; the validator MUST refuse to boot a charter that omits, empties, disables, or semantically overrides any of them — the same four bypass shapes as the delivery chain, checked against the flow tuple.'
+  roles: [orchestrator]
+  condition: charter_validation
+  current_enforcement: 'validator:_check_mandatory_checkpoints'
+  notes: 'Parameterized by CHECKPOINTS_BY_MODE over FLOW_MANDATORY_CHECKPOINTS; engine-runtime checkpoints (inflight_recovery, qa_allowlist_violation, budget_exceeded) are engine-fired, not charter-declared.'
+- id: fg-5-triggers-executable
+  anchor: 'governance/flow-governance.md §5'
+  statement: 'A mandatory checkpoint MUST fire when its trigger occurs — the triggers are executable engine code, never dangling prose; canonical trigger/action/resume semantics live in process/flow-loop.md §4.3 with the checkpoint-decision schema as the machine mirror.'
+  roles: [orchestrator]
+  condition: runtime
+  current_enforcement: 'flow:engine.FlowEngine._fire_checkpoint'
+  notes: 'The formerly-dangling forbidden_list_redline trigger is wired via the scope-gate tier classification — see fg-5-redline-classification.'
+- id: fg-5-redline-classification
+  anchor: 'governance/flow-governance.md §5'
+  statement: 'A protected-baseline (Tier-0) hit in the deliver/triage scope gate MUST fire forbidden_list_redline instead of scope_deviation, with revert_and_resume and abort as the ONLY remedies (no extension path) and redline winning on mixed hits; QA-side Tier-0 writes route through the per-round allowlist gate as qa_allowlist_violation (quarantine plus the revert remedy) — the write is never accepted on either route.'
+  roles: [flow_deliver, flow_qa, orchestrator]
+  condition: deliver_or_triage_change
+  current_enforcement: 'flow:scope_guard.redline_hits'
+  notes: 'Fire site: deliver.DeliverStep.fire_scope_checkpoint (shared by the deliver, pre-epoch, and triage gates); the schema binds forbidden_list_redline to exactly {revert_and_resume, abort}.'
+- id: fg-5-decision-three-phase
+  anchor: 'governance/flow-governance.md §5'
+  statement: 'Every human checkpoint resolution MUST travel as one digest-bound flow-checkpoint-decision file ingested three-phase (validated, applied, consumed) with kind-specific validators running BEFORE journaling; a digest mismatch or an already-consumed decision is refused, never replayed.'
+  roles: [customer, orchestrator]
+  condition: checkpoint_decision
+  current_enforcement: 'flow:engine.FlowEngine._consume_decision'
+- id: fg-6-severity-canonical-shared
+  anchor: 'governance/flow-governance.md §6'
+  statement: 'The severity rubric (P0 data error / security hole / contract break / feature unusable; P1 clear behavioral defect or misleading output; P2 improvement, listed separately) is the canonical wording for ALL flow judging — plan review and QA share it verbatim every round, and the engine prompt block mirrors the three lines exactly.'
+  roles: [flow_plan_review, flow_qa]
+  condition: always
+  current_enforcement: 'flow:prompts.severity_rubric_block'
+  notes: 'Doc-vs-prompt equality is pinned by the drift guard in engine-kit/flow/tests/test_prompts.py.'
+- id: fg-6-derived-blocking-count
+  anchor: 'governance/flow-governance.md §6'
+  statement: 'Blocking = OPEN P0 + P1 only; the ENGINE derives the authoritative blocking count from the findings list and ledger statuses, a self-reported count that disagrees is a gate failure, and loop advancement consumes only the derived value.'
+  roles: [orchestrator, flow_plan_review, flow_qa]
+  condition: verdict_consume
+  current_enforcement: 'flow:ledger.RoundLedger.derived_blocking_count'
+- id: fg-7-inspection-verification
+  anchor: 'governance/flow-governance.md §7'
+  statement: 'QA verification by inspection is prohibited: every finding MUST carry an executed repro, and a finding without one is schema-invalid.'
+  roles: [flow_qa]
+  condition: qa_round
+  current_enforcement: 'schema:flow/flow-qa-verdict.schema.json'
+- id: fg-7-unsigned-authority-widening
+  anchor: 'governance/flow-governance.md §7'
+  statement: 'Extending the allowlist or scope without a signed delta is prohibited: authority changes go only through the checkpoint-decision path that appends to the signoff chain — any other widening is a violation.'
+  roles: [flow_qa, flow_deliver, customer]
+  condition: post_signoff
+  current_enforcement: 'flow:qa_loop.QALoop.exec_extend_allowlist'
+  notes: 'The extend_allowlist effect appends a signed signoff delta (signoff.append_delta) whose content is the full post-change allowlist; the guard then re-runs under the extended authority.'
+- id: fg-7-antipattern-catalog
+  anchor: 'governance/flow-governance.md §7'
+  statement: 'The remaining named anti-patterns — spawning a judge from an author session, implementing before plan signoff, deliver editing QA-authored content, mixing P2 into blocking arithmetic, rejecting findings without written rationale — are charter violations, not style preferences.'
+  roles: [flow_plan, flow_plan_review, flow_deliver, flow_qa]
+  condition: always
+  current_enforcement: none-judgment
+  notes: 'Each has a mechanical backstop rowed separately (fg-3-spawn-legitimacy, fg-3-gate1-before-deliver, fg-4-f5-*, fg-6-derived-blocking-count); this row records the conduct rule itself, whose reach exceeds the guards.'
+- id: fg-8-allowlist-static-shape
+  anchor: 'governance/flow-governance.md §8'
+  statement: 'To mitigate the .gitignore blind spot the validator MUST require a non-empty QA write allowlist with no match-everything globs, require tooling.qa.do_not_touch as the charter DECLARED functional surface, and refuse any allowlist/functional-surface intersection; QA artifacts belong in the engine report directory.'
+  roles: [flow_qa, orchestrator]
+  condition: charter_validation
+  current_enforcement: 'validator:_check_qa_write_allowlist'
+  notes: 'Static layer exact over declared surfaces + containment-sound over the any-depth framework policy globs; the per-round runtime guard covers actually-touched paths.'
+- id: fg-8-eval-collection-residual
+  anchor: 'governance/flow-governance.md §8'
+  statement: 'A flow charter eval command MUST NOT collect QA-allowlisted directories into the gate — QA-written files could otherwise influence an eval verdict; this is charter-authoring guidance, not a mechanical wall.'
+  roles: [customer, flow_qa]
+  condition: charter_authoring
+  current_enforcement: none-judgment
+  notes: 'Operator note carried in process/flow-loop.md (G3); the engine cannot prove what tooling.eval.cmd reads.'
+- id: fg-8-honest-limits-declared
+  anchor: 'governance/flow-governance.md §8'
+  statement: 'The v1 blind spots — .gitignore invisibility, the shared worktree, the clean-tree QA-artifact exemption, forward-commit quarantine routing, terminal budget_exceeded, the not-yet-ingestible extend_scope action, prose-level scope drift, permission-level read_only — MUST stay honestly declared and covered by the stacked mitigations (different model, per-round gate, double HEAD equality, human ship review), never presented as hard walls.'
+  roles: [orchestrator, customer]
+  condition: always
+  current_enforcement: none-judgment
+  notes: 'Honesty/doc-stance rule; the individual mitigations are rowed with their own refs above.'

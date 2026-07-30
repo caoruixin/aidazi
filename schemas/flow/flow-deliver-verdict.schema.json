@@ -1,0 +1,67 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aidazi.framework/schemas/flow/flow-deliver-verdict.schema.json",
+  "title": "Flow Deliver Agent verdict (flow-orchestration PLAN §4.3)",
+  "description": "Output of ONE flow_deliver implementation spawn (the single agent implements the ENTIRE signed plan). gates[] are the offline checks the deliverer ran itself (the authoritative eval gate is the ENGINE running tooling.eval.cmd afterwards — self-reported gates never substitute for it). commit_refs are the commits produced this spawn; the scope guard mechanically checks pre-deliver..HEAD against do_not_touch/protected globs regardless of what is reported here. A genuinely BLOCKED deliverer reports the optional `blocked` object instead of fabricating success — only then may commit_refs be empty (Cluster C additive extension; the engine maps a blocked verdict to deliver_gate_hard_fail).",
+  "type": "object",
+  "required": ["schema", "summary", "gates", "e2e_smoke", "commit_refs", "known_not_done"],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {"const": "flow-deliver-verdict@1"},
+    "summary": {"type": "string", "minLength": 1},
+    "blocked": {
+      "type": "object",
+      "required": ["reason"],
+      "additionalProperties": false,
+      "description": "Present ONLY when the deliverer cannot implement the signed plan (missing dependency, contradictory requirement, environment fault). The engine fires deliver_gate_hard_fail with this reason (human retry / re_scope / abort) — a blocked verdict is NEVER silently accepted, and blocked must never accompany fabricated success claims.",
+      "properties": {
+        "reason": {"type": "string", "minLength": 1}
+      }
+    },
+    "gates": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["name", "status"],
+        "additionalProperties": false,
+        "properties": {
+          "name": {"type": "string", "minLength": 1},
+          "cmd": {"type": "string"},
+          "status": {"type": "string", "enum": ["pass", "fail", "skipped"]},
+          "output_tail": {"type": "string", "description": "Real output tail (never a paraphrase) for a run gate; required by prompt discipline for pass/fail."}
+        }
+      },
+      "description": "Self-run offline gates (tests/lint/build). May be empty only when the plan defines no runnable gate."
+    },
+    "e2e_smoke": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "The ONE bounded live end-to-end smoke the deliver prompt mandates (compact-flow-deliver-prompt.md). REQUIRED at the root (Codex G1-R1 P1-2 — omitting it silently waived the mandate); performed:true additionally REQUIRES a pass/fail result (a performed smoke without an outcome is unreported evidence).",
+      "properties": {
+        "performed": {"type": "boolean"},
+        "description": {"type": "string"},
+        "result": {"type": "string", "enum": ["pass", "fail"]}
+      },
+      "required": ["performed"],
+      "if": {"properties": {"performed": {"const": true}}, "required": ["performed"]},
+      "then": {"required": ["result"]}
+    },
+    "commit_refs": {
+      "type": "array",
+      "items": {"type": "string", "minLength": 1},
+      "description": "Commit SHAs/refs produced by this spawn. The engine requires a clean tree at QA-baseline capture (a dirty tree is a hard fail — commits are the delivery unit). minItems 1 is enforced by the allOf below UNLESS `blocked` is present (a blocked deliver has nothing to commit)."
+    },
+    "known_not_done": {
+      "type": "array",
+      "items": {"type": "string", "minLength": 1},
+      "description": "Honest not-done list vs the signed plan (may be empty; never omitted)."
+    }
+  },
+  "allOf": [
+    {
+      "description": "A non-blocked verdict MUST carry at least one commit (the delivery unit); only a blocked verdict may return commit_refs [].",
+      "if": {"not": {"required": ["blocked"]}},
+      "then": {"properties": {"commit_refs": {"minItems": 1}}}
+    }
+  ]
+}

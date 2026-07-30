@@ -1,0 +1,3 @@
+[ERROR] connector_scope_sandbox: read-only role 'acceptance' grants connector 'evidence-store' with privileged scope(s) ['write']; a read_only role's connectors must be read-only (capability class ⊆ sandbox; role-configuration-contract.md §3) @ tooling.acceptance.connectors[0].scopes
+[WARN ] connector_catalog_absent: role 'acceptance' grants connectors but connectors/registry.yaml is absent; catalog cross-reference skipped (binding-level checks still applied; default-deny unaffected) @ tooling.acceptance.connectors
+1 error(s), 1 warning(s).

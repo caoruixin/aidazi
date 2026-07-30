@@ -1,0 +1,71 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aidazi.framework/schemas/flow/flow-round-ledger.schema.json",
+  "title": "Flow round ledger (flow-orchestration PLAN §4.1 ledger.py)",
+  "description": "The engine-owned round + findings state machine that replaces the human re-pasting 400-1100 prompt lines per round (PLAN §1). Finding states: open → fixed (accepted triage landed) | rejected (deliver rejected with rationale) | contested (QA re-raised a rejected finding — deadlock fuel) | resolved (human/arbitration closed it). derived_blocking_count is the ENGINE's count of severity ∈ {P0,P1} findings with status open — the ONLY number loop decisions use; the verdict's self-reported count is stored alongside for the mandatory cross-check (mismatch ⇒ gate fail, PLAN §4.4). scope_manifest + env_fixtures carry the environmental knowledge (setup quirks, fixtures) forward between rounds; render_for_prompt() projects this document into the next spawn.",
+  "type": "object",
+  "required": ["schema", "flow_id", "rounds"],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {"const": "flow-round-ledger@1"},
+    "flow_id": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"},
+    "rounds": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["round", "phase", "findings", "derived_blocking_count", "reported_blocking_count"],
+        "additionalProperties": false,
+        "properties": {
+          "round": {"type": "integer", "minimum": 1},
+          "phase": {"type": "string", "enum": ["plan_review", "qa"]},
+          "findings": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["id", "severity", "status", "first_seen_round"],
+              "additionalProperties": false,
+              "properties": {
+                "id": {"type": "string", "minLength": 1},
+                "severity": {"type": "string", "enum": ["P0", "P1", "P2"]},
+                "status": {"type": "string", "enum": ["open", "fixed", "rejected", "contested", "resolved"]},
+                "first_seen_round": {"type": "integer", "minimum": 1},
+                "rationale": {"type": "string", "description": "The rejection/arbitration rationale when status is rejected/resolved."},
+                "commit_ref": {"type": "string", "description": "The fix commit when status=fixed."},
+                "evidence_file": {"type": "string", "description": "First evidence file cited when the finding was last reported — an id-stability fallback key component (a reviewer that breaks id stability is folded by the (severity, first-evidence-file, category) heuristic, PLAN §4.1)."},
+                "category": {"type": "string", "description": "Reviewer category recorded when the finding was last reported — the strictly-tightening third fallback-key component (empty for QA findings, which carry no category)."},
+                "open_streak": {"type": "integer", "minimum": 0, "description": "Consecutive rounds this finding has ended OPEN (identity-continuous across an id-stability fold) — the same-P0-N-consecutive-rounds trigger reads it."}
+              }
+            }
+          },
+          "derived_blocking_count": {"type": "integer", "minimum": 0, "description": "ENGINE-derived: |{f : f.severity ∈ {P0,P1} ∧ f.status = open}|. The single authority for loop advance/halt decisions."},
+          "reported_blocking_count": {"type": "integer", "minimum": 0, "description": "The verdict's self-report, stored for the mandatory equality cross-check."},
+          "verdict_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$", "description": "Hash of the round's raw verdict document (evidence binding)."}
+        }
+      }
+    },
+    "scope_manifest": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "The scope facts projected into every round: signed plan pointer + the mechanical envelopes.",
+      "properties": {
+        "plan_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+        "do_not_touch": {"type": "array", "items": {"type": "string"}},
+        "deliberately_not_delivered": {"type": "array", "items": {"type": "string"}},
+        "locked_decisions": {"type": "array", "items": {"type": "string"}, "description": "The plan's locked decisions (append-only, do-not-overturn) — projected into every revise/review prompt so no round can silently re-litigate them."}
+      }
+    },
+    "env_fixtures": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "note"],
+        "additionalProperties": false,
+        "properties": {
+          "id": {"type": "string", "minLength": 1},
+          "note": {"type": "string", "minLength": 1}
+        }
+      },
+      "description": "Environment setup facts / known pitfalls carried between rounds (what the human used to re-paste)."
+    }
+  }
+}

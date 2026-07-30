@@ -1,0 +1,41 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aidazi.framework/schemas/flow/flow-plan-review-verdict.schema.json",
+  "title": "Flow Plan-Review Agent verdict (flow-orchestration PLAN §4.3)",
+  "description": "Output of ONE flow_plan_review spawn — derived from schemas/review-verdict.schema.json: severity P0/P1/P2 and the evidence 'file:line(-line)' pattern are carried over VERBATIM; 'layer' and the out_of_scope_review decision are dropped (plan review judges a PLAN, not code). NEW fields per finding: claim_verified — true iff the reviewer actually verified the claim against the cited evidence (a finding asserted from memory/assumption sets false; the engine surfaces unverified P0/P1 to the human); category — the reviewer's classification of WHAT is wrong (e.g. correctness | completeness | feasibility | scope | risk | consistency; free string, stable within a flow). blocking_count is the model's SELF-REPORT and is used ONLY for cross-checking: the ENGINE derives the authoritative blocking count from findings[] severity ∈ {P0,P1} with ledger status open (PLAN §4.4); a mismatch is a gate fail.",
+  "type": "object",
+  "required": ["schema", "round", "decision", "blocking_count", "summary", "findings"],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {"const": "flow-plan-review-verdict@1"},
+    "round": {"type": "integer", "minimum": 1},
+    "decision": {
+      "type": "string",
+      "enum": ["pass", "fail"],
+      "description": "The strict 'VERDICT: PASS/FAIL (N P0, M P1)' grammar, structured. pass advances toward plan signoff; fail loops the plan."
+    },
+    "blocking_count": {"type": "integer", "minimum": 0, "description": "Self-reported P0+P1 count — comparison input only, never the authority."},
+    "summary": {"type": "string", "minLength": 1},
+    "findings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "severity", "evidence", "rationale", "claim_verified", "category"],
+        "additionalProperties": false,
+        "properties": {
+          "id": {"type": "string", "minLength": 1, "description": "STABLE across rounds for the same underlying issue (the ledger folds rounds by this id — prompts carry the finding-id stability contract)."},
+          "severity": {"type": "string", "enum": ["P0", "P1", "P2"]},
+          "evidence": {
+            "type": "array",
+            "items": {"type": "string", "pattern": "^.+:\\d+(-\\d+)?$"},
+            "minItems": 1,
+            "description": "file:line or file:line-line citations into the plan document / referenced sources (pattern reused from review-verdict)."
+          },
+          "rationale": {"type": "string", "minLength": 1},
+          "claim_verified": {"type": "boolean", "description": "true ONLY if the reviewer verified the claim against the cited evidence in THIS session (not recalled, not assumed)."},
+          "category": {"type": "string", "minLength": 1, "description": "What kind of defect: correctness | completeness | feasibility | scope | risk | consistency | other."}
+        }
+      }
+    }
+  }
+}

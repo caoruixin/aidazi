@@ -1,0 +1,237 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aidazi.framework/schemas/flow/flow-plan-signoff.schema.json",
+  "title": "Flow plan signoff (flow-orchestration PLAN §4.4 signoff.py)",
+  "description": "The human plan signature that unlocks deliver (--sign-plan → --resume). base digest = sha256(canonical_json({flow_id, plan_doc_sha256, requirement_snapshot_sha256, charter_hash, effective_skill_hash_by_role})) — PER-ROLE effective skill hashes (deliver/triage, qa), not one flattened set, so a post-sign skill change for ANY signed role goes stale. Human-authorized changes AFTER signing (e.g. an allowlist extension) form the ORDERED DELTA CHAIN (R2 P0-4): each delta binds the previous digest (delta_n.prev_digest = digest_{n-1}) and carries its full content into the freshness basis; the EFFECTIVE signoff digest is the chain head. _assert_signoff_fresh() recomputes and compares before every post-sign spawn/eval/terminal transition; the ship decision must bind the SAME chain head (a delta appended after a ship decision was authored invalidates that decision — replay-tested).",
+  "type": "object",
+  "required": [
+    "schema",
+    "flow_id",
+    "base",
+    "signed_scope_hash",
+    "signer",
+    "signed_at",
+    "deltas"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {
+      "const": "flow-plan-signoff@1"
+    },
+    "flow_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"
+    },
+    "base": {
+      "type": "object",
+      "required": [
+        "plan_doc_sha256",
+        "requirement_snapshot_sha256",
+        "charter_hash",
+        "effective_skill_hash_by_role"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "plan_doc_sha256": {
+          "$ref": "#/$defs/sha256"
+        },
+        "requirement_snapshot_sha256": {
+          "$ref": "#/$defs/sha256"
+        },
+        "charter_hash": {
+          "$ref": "#/$defs/sha256"
+        },
+        "effective_skill_hash_by_role": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/sha256"
+          },
+          "propertyNames": {
+            "enum": [
+              "flow_plan",
+              "flow_deliver",
+              "flow_qa"
+            ]
+          },
+          "required": [
+            "flow_deliver",
+            "flow_qa"
+          ],
+          "description": "Per post-sign role: the effective skill-set hash frozen at signing (flow_plan included when plan revisions can still occur post-grant). QA's hash freezes its INDEPENDENT (grant-free) set."
+        }
+      }
+    },
+    "signed_scope_hash": {
+      "$ref": "#/$defs/sha256",
+      "description": "The BASE digest over canonical_json(base ∪ flow_id)."
+    },
+    "signer": {
+      "type": "string",
+      "minLength": 1
+    },
+    "signed_at": {
+      "type": "string",
+      "minLength": 1
+    },
+    "deltas": {
+      "type": "array",
+      "description": "Ordered, human-signed post-sign authority changes. Empty for an unamended signoff. effective digest = deltas[-1].digest when non-empty, else signed_scope_hash.",
+      "items": {
+        "type": "object",
+        "required": [
+          "prev_digest",
+          "digest",
+          "kind",
+          "content",
+          "signer",
+          "signed_at"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "prev_digest": {
+            "$ref": "#/$defs/sha256",
+            "description": "MUST equal the prior chain element's digest (deltas[0].prev_digest = signed_scope_hash)."
+          },
+          "digest": {
+            "$ref": "#/$defs/sha256",
+            "description": "sha256(canonical_json({prev_digest, kind, content})) — the new chain head."
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "allowlist_extension",
+              "scope_amendment",
+              "skill_grant"
+            ],
+            "description": "What authority changed. content is DISCRIMINATED per kind (Codex G1-R1 P1-1): each kind REQUIRES the complete post-change authority — never just the addition — because content enters the freshness basis (R2 P0-4)."
+          },
+          "content": {
+            "type": "object",
+            "minProperties": 1,
+            "description": "The FULL post-change authority (per-kind required shape below): allowlist_extension → the complete effective write_allowlist; scope_amendment → the complete effective do_not_touch; skill_grant → the complete post-grant effective_skill_hash_by_role map."
+          },
+          "signer": {
+            "type": "string",
+            "minLength": 1
+          },
+          "signed_at": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "kind": {
+                  "const": "allowlist_extension"
+                }
+              },
+              "required": [
+                "kind"
+              ]
+            },
+            "then": {
+              "properties": {
+                "content": {
+                  "required": [
+                    "write_allowlist"
+                  ],
+                  "properties": {
+                    "write_allowlist": {
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "minItems": 1
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "kind": {
+                  "const": "scope_amendment"
+                }
+              },
+              "required": [
+                "kind"
+              ]
+            },
+            "then": {
+              "properties": {
+                "content": {
+                  "required": [
+                    "do_not_touch"
+                  ],
+                  "properties": {
+                    "do_not_touch": {
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "minLength": 1
+                      }
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "kind": {
+                  "const": "skill_grant"
+                }
+              },
+              "required": [
+                "kind"
+              ]
+            },
+            "then": {
+              "properties": {
+                "content": {
+                  "required": [
+                    "effective_skill_hash_by_role"
+                  ],
+                  "properties": {
+                    "effective_skill_hash_by_role": {
+                      "type": "object",
+                      "additionalProperties": {
+                        "$ref": "#/$defs/sha256"
+                      },
+                      "propertyNames": {
+                        "enum": [
+                          "flow_plan",
+                          "flow_deliver",
+                          "flow_qa"
+                        ]
+                      },
+                      "required": [
+                        "flow_deliver",
+                        "flow_qa"
+                      ]
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          }
+        ]
+      }
+    }
+  },
+  "$defs": {
+    "sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    }
+  }
+}

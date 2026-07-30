@@ -1,0 +1,3 @@
+[ERROR] structural: [] should be non-empty @ tooling.acceptance.on_fix_required.route_options
+[ERROR] route_options_nonempty: tooling.acceptance.on_fix_required.route_options MUST be a non-empty list (got []); MAY be narrowed but MAY NOT be empty (delivery-loop §4.2.2) @ tooling.acceptance.on_fix_required.route_options
+2 error(s), 0 warning(s).

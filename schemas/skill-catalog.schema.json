@@ -11,14 +11,18 @@
     "last_updated": {"type": "string", "format": "date"},
     "role_defaults": {
       "type": "object",
-      "description": "The 'default config': skill ids bound to each role unless the charter overrides. Keys are the 5 chain roles (registry uses code_reviewer).",
+      "description": "The 'default config': skill ids bound to each role unless the charter overrides. Keys are the 5 chain roles (registry uses code_reviewer) + the 4 flow-mode internal roles (flow_* — flow-orchestration PLAN §5.3-bis; entries land with cluster G3).",
       "additionalProperties": false,
       "properties": {
         "research": {"$ref": "#/$defs/skill_id_list"},
         "deliver": {"$ref": "#/$defs/skill_id_list"},
         "dev": {"$ref": "#/$defs/skill_id_list"},
         "code_reviewer": {"$ref": "#/$defs/skill_id_list"},
-        "acceptance": {"$ref": "#/$defs/skill_id_list"}
+        "acceptance": {"$ref": "#/$defs/skill_id_list"},
+        "flow_plan": {"$ref": "#/$defs/skill_id_list"},
+        "flow_plan_review": {"$ref": "#/$defs/skill_id_list"},
+        "flow_deliver": {"$ref": "#/$defs/skill_id_list"},
+        "flow_qa": {"$ref": "#/$defs/skill_id_list"}
       }
     },
     "skills": {
@@ -46,7 +50,7 @@
     },
     "role_name": {
       "type": "string",
-      "enum": ["research", "deliver", "dev", "code_reviewer", "acceptance", "engine/dev"]
+      "enum": ["research", "deliver", "dev", "code_reviewer", "acceptance", "engine/dev", "flow_plan", "flow_plan_review", "flow_deliver", "flow_qa"]
     },
     "source_ref": {
       "type": "object",
