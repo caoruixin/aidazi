@@ -299,6 +299,130 @@ class AnchorShapeTests(_RepoBuilderMixin):
         self.assertEqual(result["errors"], [], msg=str(result["errors"]))
 
 
+class FlowEnforcementRefTests(_RepoBuilderMixin):
+    """G2: the `flow:` enforcement-ref prefix — dotted path whose LAST identifier
+    must resolve against engine-kit/flow/ ONLY (routing is part of the grammar):
+    positive resolution, stale-symbol failure, outside-flow non-resolution, and
+    malformed-ref failure. Resolution failures are warnings (same tier as the
+    legacy grep prefixes); the real-tree test below pins warnings to zero."""
+
+    FLOW_STUB = {
+        "engine-kit/flow/x.py":
+            b"class SomeClass:\n    def real_flow_sym(self): ...\n",
+        "engine-kit/orchestrator/other.py": b"def outside_sym(): ...\n",
+    }
+
+    def setUp(self):
+        self._patch_required_anchors({})
+
+    def _run(self, enforcement):
+        root = self._make_repo(
+            {"08-x.yaml": [_good_row("f-1", enforcement=enforcement,
+                                     roles=["flow_qa"])]},
+            extra_files=self.FLOW_STUB)
+        return ke.check(repo_root=root)
+
+    def test_flow_ref_resolves_positively(self):
+        result = self._run("flow:x.SomeClass.real_flow_sym")
+        self.assertEqual(result["errors"], [], msg=str(result["errors"]))
+        self.assertEqual(result["warnings"], [], msg=str(result["warnings"]))
+
+    def test_flow_stale_symbol_fails_to_resolve(self):
+        result = self._run("flow:x.SomeClass.ghost_sym")
+        self.assertEqual(result["errors"], [])  # resolution is warning-tier
+        self.assertTrue(
+            any("unresolved enforcement ref flow:x.SomeClass.ghost_sym" in w
+                for w in result["warnings"]), msg=str(result["warnings"]))
+
+    def test_flow_ref_does_not_resolve_outside_flow_dir(self):
+        # outside_sym EXISTS in engine-kit (orchestrator/) but NOT under
+        # engine-kit/flow/ — the flow: routing must refuse it.
+        result = self._run("flow:other.outside_sym")
+        self.assertTrue(
+            any("unresolved enforcement ref flow:other.outside_sym" in w
+                for w in result["warnings"]), msg=str(result["warnings"]))
+
+    def test_flow_malformed_ref_fails_to_resolve(self):
+        result = self._run("flow:bad..double.dot")
+        self.assertTrue(
+            any("unresolved enforcement ref flow:bad..double.dot" in w
+                for w in result["warnings"]), msg=str(result["warnings"]))
+
+    def test_flow_roles_accepted_and_unknown_role_still_rejected(self):
+        rows = [_good_row("f-roles", enforcement="none-judgment",
+                          roles=["flow_plan", "flow_plan_review",
+                                 "flow_deliver", "flow_qa"])]
+        root = self._make_repo({"08-x.yaml": rows})
+        result = ke.check(repo_root=root)
+        self.assertEqual(result["errors"], [], msg=str(result["errors"]))
+        bad = self._make_repo(
+            {"08-y.yaml": [_good_row("f-bad", roles=["flow_wizard"])]})
+        bad_result = ke.check(repo_root=bad)
+        self.assertTrue(any("not in allowed set" in e
+                            for e in bad_result["errors"]),
+                        msg=str(bad_result["errors"]))
+
+
+@unittest.skipIf(yaml is None, "PyYAML not installed")
+class FlowGovernanceRealInventoryTests(unittest.TestCase):
+    """G2 real-tree pins: 08-flow-governance.yaml is present at (or above) its
+    audited floor, every flow: ref resolves (zero warnings), the manifest binds
+    governance/flow-governance.md at its live sha256, the required flow anchors
+    are configured, and the WP-2 kernel-coverage scope stays constitution-only
+    (the 74-row map is INVARIANT under the 08 addition)."""
+
+    INV_DIR = Path(ke.REPO_ROOT_DEFAULT) / "engine-kit" / "tools" / "constraint-inventory"
+
+    def test_real_check_has_zero_warnings(self):
+        # Every enforcement ref in the shipped inventory — the new flow: refs
+        # included — must RESOLVE; an unresolved ref may only exist transiently.
+        result = ke.check()
+        self.assertTrue(result["ok"], msg=str(result["errors"]))
+        self.assertEqual(result["warnings"], [], msg=str(result["warnings"]))
+
+    def test_08_floor_registered_and_met(self):
+        self.assertEqual(ke.EXPECTED_MIN_ROWS.get("08-flow-governance.yaml"), 45)
+        result = ke.check()
+        self.assertGreaterEqual(
+            result["stats"]["rows_per_file"].get("08-flow-governance.yaml", 0), 45)
+
+    def test_manifest_binds_flow_governance_at_live_sha(self):
+        with open(self.INV_DIR / "_sources.yaml", encoding="utf-8") as fh:
+            manifest = yaml.safe_load(fh)
+        entry = next((s for s in manifest.get("sources", [])
+                      if s.get("path") == "governance/flow-governance.md"), None)
+        self.assertIsNotNone(
+            entry, "_sources.yaml must bind governance/flow-governance.md")
+        doc = Path(ke.REPO_ROOT_DEFAULT) / "governance" / "flow-governance.md"
+        self.assertEqual(entry["sha256"],
+                         hashlib.sha256(doc.read_bytes()).hexdigest(),
+                         "flow-governance.md changed without re-hashing the "
+                         "manifest (re-review + re-hash)")
+
+    def test_required_flow_anchors_configured(self):
+        tokens = ke.REQUIRED_ANCHORS.get("governance/flow-governance.md")
+        self.assertIsNotNone(tokens, "flow-governance anchor audit missing")
+        for tok in ["§1", "§2", "§3", "§4 F#1", "§4 F#2", "§4 F#3", "§4 F#4",
+                    "§4 F#5", "§4 F#6", "§5", "§6", "§7", "§8"]:
+            self.assertIn(tok, tokens)
+
+    def test_flow_roles_in_allowed_set(self):
+        for role in ("flow_plan", "flow_plan_review", "flow_deliver", "flow_qa"):
+            self.assertIn(role, ke.ALLOWED_ROLES)
+
+    def test_kernel_coverage_scope_stays_constitution_only(self):
+        # _kernel_coverage.yaml's source_files must NOT gain 08 — the WP-2
+        # constitution-core coverage scope is constitution-only, and its 74-row
+        # map is byte-invariant under the flow-governance addition.
+        with open(self.INV_DIR / "_kernel_coverage.yaml", encoding="utf-8") as fh:
+            cov = yaml.safe_load(fh)
+        self.assertNotIn("08-flow-governance.yaml", cov.get("source_files", []))
+        result = ke.check_kernel_coverage()
+        self.assertTrue(result["ok"], msg=str(result.get("errors")))
+        self.assertEqual(result["stats"]["total"], 74)
+        self.assertEqual(result["stats"]["coverage_pct"], 100.0)
+
+
 @unittest.skipIf(yaml is None, "PyYAML not installed")
 class KernelCoverageTests(_RepoBuilderMixin):
     """WP-2: check_kernel_coverage proves the constitution-core kernel carries every constitution

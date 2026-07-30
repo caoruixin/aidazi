@@ -19,7 +19,8 @@ Checks (1-3,5 are errors; 4 is warnings):
   2. globally-unique ids,
   3. source-hash binding (manifest sha256 vs recomputed),
   4. enforcement-ref resolution (schema:/role-card: file existence;
-     driver:/validator:/adapter:/campaign: symbol present in engine-kit code),
+     driver:/validator:/adapter:/campaign: symbol present in engine-kit code;
+     flow: dotted path whose LAST identifier resolves in engine-kit/flow/ ONLY),
   5. source-coverage audit against REQUIRED_ANCHORS.
 """
 from __future__ import annotations
@@ -53,13 +54,28 @@ REQUIRED_KEYS = ("id", "anchor", "statement", "roles", "condition", "current_enf
 ALLOWED_ROLES = {
     "research", "deliver", "dev", "review", "acceptance", "customer",
     "all", "control-plane", "orchestrator", "code_reviewer",
+    # Flow-mode roles (governance/flow-governance.md — the experimental 4-role chain).
+    "flow_plan", "flow_plan_review", "flow_deliver", "flow_qa",
 }
 ENFORCEMENT_RE = re.compile(
-    r"^(driver:|validator:|schema:|adapter:|campaign:|role-card:|none-judgment$)"
+    r"^(driver:|validator:|schema:|adapter:|campaign:|role-card:|flow:|none-judgment$)"
 )
 # current_enforcement prefixes resolved by grepping engine-kit/ for a symbol.
 GREP_PREFIXES = ("driver:", "validator:", "adapter:", "campaign:")
+# `flow:` refs are DOTTED paths into the flow engine (module[.Class].symbol,
+# e.g. flow:deliver.DeliverStep._pre_epoch_scope_gate). The LAST identifier is
+# the grep target, resolved ONLY against engine-kit/flow/ — a symbol that lives
+# elsewhere in engine-kit does NOT satisfy a flow: ref (routing is part of the
+# grammar, so a stale/moved flow symbol surfaces instead of resolving by luck).
+FLOW_PREFIX = "flow:"
+_FLOW_REF_RE = re.compile(r"^[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*$")
 _IDENT_RE = re.compile(r"[A-Za-z_]\w*")
+
+
+def _flow_symbol(rest: str) -> str:
+    """The grep target of a flow: ref — the last dotted identifier, or '' when
+    the ref is not a strict dotted-identifier path (malformed => unresolved)."""
+    return rest.rsplit(".", 1)[-1] if _FLOW_REF_RE.match(rest) else ""
 
 # Source-coverage audit: each token MUST appear as a substring of >=1 row.anchor
 # whose anchor belongs to that source. Missing token -> error.
@@ -86,6 +102,14 @@ REQUIRED_ANCHORS = {
     "role-cards/deliver-agent.md": ["§4.2", "§7"],
     "role-cards/research-agent.md": ["§4", "§5", "§7"],
     "role-cards/acceptance-agent.md": ["§3", "§4", "§5", "§7", "§9", "§10"],
+    # Flow governance: each F# role-boundary invariant must be individually present
+    # (not just the §4 cluster), plus every numbered section, so a hollow inventory
+    # cannot drop an invariant / the gates / the rubric / the honest-limits rows.
+    "governance/flow-governance.md": [
+        "§1", "§2", "§3",
+        "§4 F#1", "§4 F#2", "§4 F#3", "§4 F#4", "§4 F#5", "§4 F#6",
+        "§5", "§6", "§7", "§8",
+    ],
 }
 
 # Per-source-file row-count FLOORS (defense-in-depth vs the anchor audit): deleting rows
@@ -99,6 +123,7 @@ EXPECTED_MIN_ROWS = {
     "05-delivery-loop.yaml": 80,
     "06-role-cards-dev-review.yaml": 105,
     "07-role-cards-acc-del-res.yaml": 140,
+    "08-flow-governance.yaml": 45,
 }
 
 # Engine-kit subtrees / suffixes skipped when building the symbol-resolution corpus.
@@ -285,7 +310,8 @@ def check(repo_root=REPO_ROOT_DEFAULT) -> dict:
 
     # --- Check 4: enforcement-ref resolution (warnings) ---
     none_judgment_count = 0
-    corpus = None  # built lazily on first grep-case ref
+    corpus = None       # built lazily on first grep-case ref
+    flow_corpus = None  # built lazily on first flow: ref (engine-kit/flow/ only)
     for fname, row in all_rows:
         if not isinstance(row, dict):
             continue
@@ -295,6 +321,15 @@ def check(repo_root=REPO_ROOT_DEFAULT) -> dict:
             continue
         if ce == "none-judgment":
             none_judgment_count += 1
+        elif ce.startswith(FLOW_PREFIX):
+            sym = _flow_symbol(ce.split(":", 1)[1])
+            if not sym:
+                warnings.append(f"unresolved enforcement ref {ce} for {rid}")
+                continue
+            if flow_corpus is None:
+                flow_corpus = _build_corpus(engine_kit_dir / "flow", inv_dir)
+            if sym not in flow_corpus:
+                warnings.append(f"unresolved enforcement ref {ce} for {rid}")
         elif ce.startswith("schema:"):
             ref = ce.split(":", 1)[1]
             if not (schemas_dir / ref).exists():
@@ -477,6 +512,18 @@ def _enforcement_resolves(ce: str, repo_root: Path, _cache: dict) -> bool:
         return (repo_root / "schemas" / ce.split(":", 1)[1]).exists()
     if ce.startswith("role-card:"):
         return (repo_root / ce.split(":", 1)[1]).exists()
+    if ce.startswith(FLOW_PREFIX):
+        # Same def-site rigor as the legacy grep prefixes, routed into the flow
+        # engine ONLY (the flow: grammar's routing is part of the resolution).
+        sym = _flow_symbol(ce.split(":", 1)[1])
+        if not sym:
+            return False
+        if "flow_corpus" not in _cache:
+            _cache["flow_corpus"] = _build_corpus(
+                repo_root / "engine-kit" / "flow",
+                repo_root / "engine-kit" / "tools" / "constraint-inventory")
+        return re.search(r"\bdef\s+" + re.escape(sym) + r"\s*\(",
+                         _cache["flow_corpus"]) is not None
     if ce.startswith(GREP_PREFIXES):
         m = _IDENT_RE.match(ce.split(":", 1)[1])
         sym = m.group(0) if m else ""

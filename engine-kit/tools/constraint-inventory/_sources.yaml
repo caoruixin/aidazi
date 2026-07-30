@@ -22,3 +22,5 @@ sources:
   sha256: 293a094e032c40f5fe9dd88cde9b203f1126f7a7aab59babd6120de0447fc551
 - path: role-cards/acceptance-agent.md
   sha256: 9e3961475dc24a1a91386602e9a599ba9cf7dfd9dc7ac9fb2d2114f128464dbf
+- path: governance/flow-governance.md
+  sha256: c833bf99e1cd7ab44ad9a7f49f4db9575f134bdc7c4577a357dc9afe90c764e2
