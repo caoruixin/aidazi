@@ -1,0 +1,56 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aidazi.framework/schemas/flow/flow-plan-verdict.schema.json",
+  "title": "Flow Plan Agent verdict (flow-orchestration PLAN §4.3)",
+  "description": "Output of ONE flow_plan spawn (round 1 drafts; round N revises against the ledger + the latest plan-review verdict). The agent is read-only: it RETURNS plan_markdown and the ENGINE writes docs/plans/<flow_id>/PLAN.md (+ PLAN.vN.md history) so the signed hash and edit detection are exact. requested_skills is the fail-closed self-selection surface (closed catalog, cap 4, role-compatibility checked; unknown/incompatible ids are rejected + recorded — PLAN §4.4).",
+  "type": "object",
+  "required": ["schema", "round", "plan_markdown", "scope"],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {"const": "flow-plan-verdict@1"},
+    "round": {"type": "integer", "minimum": 1},
+    "plan_markdown": {"type": "string", "minLength": 1, "description": "The FULL plan document body (yusi 11-section skeleton, templates/flow/flow-plan-doc.md)."},
+    "requested_skills": {
+      "type": "array",
+      "items": {"type": "string", "minLength": 1},
+      "maxItems": 4,
+      "uniqueItems": true,
+      "description": "Skill ids requested from the CLOSED catalog (cap 4). Grants apply to later plan revisions + deliver/triage — NEVER to QA (independence)."
+    },
+    "locked_decisions": {
+      "type": "array",
+      "items": {"type": "string", "minLength": 1},
+      "description": "Decisions locked by this plan (projected into the deliver prompt; plan_review must not re-litigate, deliver must not overturn)."
+    },
+    "scope": {
+      "type": "object",
+      "required": ["do_not_touch"],
+      "additionalProperties": false,
+      "properties": {
+        "do_not_touch": {
+          "type": "array",
+          "items": {"type": "string", "minLength": 1},
+          "description": "Globs the deliver/triage diff MUST NOT touch — mechanically enforced by scope_guard over the full pre-deliver..HEAD diff (violation ⇒ scope_deviation checkpoint). May be empty ONLY deliberately."
+        },
+        "deliberately_not_delivered": {
+          "type": "array",
+          "items": {"type": "string", "minLength": 1},
+          "description": "Named non-goals (the honest 'known not done' envelope QA judges against)."
+        }
+      }
+    },
+    "responses_to_findings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["finding_id", "response"],
+        "additionalProperties": false,
+        "properties": {
+          "finding_id": {"type": "string", "minLength": 1},
+          "response": {"type": "string", "minLength": 1}
+        }
+      },
+      "description": "Round N ≥ 2: a written response per open plan-review finding id (the engine cross-checks coverage against the ledger)."
+    }
+  }
+}

@@ -1,0 +1,140 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aidazi.framework/schemas/flow/flow-state.schema.json",
+  "title": "Flow engine state (flow-orchestration PLAN §4.1/§4.2)",
+  "description": "Persisted state of ONE flow run (engine-kit/flow/state.py; atomic tmp+os.replace). The 10-state machine: idle → plan_pending ↔ plan_review_pending → plan_signoff_pending → deliver_pending → qa_pending ↔ triage_fix_pending → ship_signoff_pending → done, any state → halted. Every workspace baseline/fingerprint is the head_oid+symbolic_ref pair PLUS index/tracked/untracked content-hash components (R3 P0-2: an OID-only compare is spoofable by detach / a same-OID branch switch). The DecisionJournal (three phases: validated → applied → consumed) and per-external-effect effect journal entries (R3 P0-4) live INSIDE this document so they persist atomically with the state transition.",
+  "type": "object",
+  "required": ["schema", "flow_id", "orchestration_mode", "state", "plan_round", "qa_round", "spawn_count", "requirement_snapshot", "charter_hash", "decision_journal", "updated_at"],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {"const": "flow-state@1"},
+    "flow_id": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"},
+    "orchestration_mode": {"const": "flow", "description": "Double-sided resume guard: run(resume=True) refuses mode≠flow (PLAN §4.2)."},
+    "state": {
+      "type": "string",
+      "enum": ["idle", "plan_pending", "plan_review_pending", "plan_signoff_pending", "deliver_pending", "qa_pending", "triage_fix_pending", "ship_signoff_pending", "done", "halted"]
+    },
+    "plan_round": {"type": "integer", "minimum": 0},
+    "qa_round": {"type": "integer", "minimum": 0},
+    "spawn_count": {"type": "integer", "minimum": 0, "description": "Bumped + persisted BEFORE each spawn (with the InFlightOp) so a crash mid-spawn is visible on resume."},
+    "eval_retry_used": {"type": "boolean", "default": false, "description": "The single in-envelope eval-gate re-spawn (deliver + triage share the semantics: one retry, then deliver_gate_hard_fail)."},
+    "requirement_snapshot": {
+      "type": "object",
+      "required": ["path", "sha256"],
+      "additionalProperties": false,
+      "description": "Fresh-start ingestion: the requirement doc snapshotted into the run home; all later projections/hashes use ONLY the snapshot (mid-run edits to the source file never change the running authority).",
+      "properties": {
+        "path": {"type": "string", "minLength": 1},
+        "sha256": {"$ref": "#/$defs/sha256"}
+      }
+    },
+    "charter_hash": {"$ref": "#/$defs/sha256"},
+    "plan_doc": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "The engine-written PLAN document identity (the plan agent only RETURNS plan_markdown; the ENGINE writes docs/plans/<flow_id>/PLAN.md + PLAN.vN.md history).",
+      "properties": {
+        "path": {"type": "string", "minLength": 1},
+        "sha256": {"$ref": "#/$defs/sha256"},
+        "version": {"type": "integer", "minimum": 1}
+      }
+    },
+    "pre_deliver_baseline": {"$ref": "#/$defs/workspace_fingerprint"},
+    "qa_round_baseline": {"$ref": "#/$defs/workspace_fingerprint"},
+    "signoff_ref": {
+      "type": ["string", "null"],
+      "description": "Path of the flow-plan-signoff document (schemas/flow/flow-plan-signoff.schema.json); null before plan signoff."
+    },
+    "in_flight_op": {
+      "oneOf": [{"type": "null"}, {"$ref": "#/$defs/in_flight_op"}],
+      "description": "Non-null between 'persist before spawn' and 'spawn result consumed'. On resume: read-only roles re-spawn; mutating roles re-derive the fingerprint and ANY component mismatch escalates to the inflight_recovery checkpoint (PLAN §4.2 Resume)."
+    },
+    "decision_journal": {
+      "type": "array",
+      "items": {"$ref": "#/$defs/decision_journal_entry"},
+      "description": "Three-phase, crash-safe human-decision ingestion (R2 P0-5 / R3 P0-4). Appended-to only; persisted atomically with the state."
+    },
+    "halt": {
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "description": "Set when state=halted: the fired checkpoint + where a resume re-enters.",
+      "properties": {
+        "checkpoint_id": {"type": "string", "minLength": 1},
+        "checkpoint_digest": {"$ref": "#/$defs/sha256"},
+        "checkpoint_path": {"type": "string"},
+        "reason": {"type": "string"},
+        "halt_resume_state": {"type": "string"}
+      },
+      "required": ["checkpoint_id", "checkpoint_digest", "halt_resume_state"]
+    },
+    "budget": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "wall_clock_started_at": {"type": "string"},
+        "usd_spent": {"type": "number", "minimum": 0},
+        "fix_rounds_used": {"type": "integer", "minimum": 0}
+      }
+    },
+    "audit_chain_head": {"type": ["string", "null"], "description": "Last audit-event hash; resume validates the chain head (PLAN §4.2)."},
+    "updated_at": {"type": "string", "minLength": 1}
+  },
+  "$defs": {
+    "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "workspace_fingerprint": {
+      "type": "object",
+      "required": ["head_oid", "symbolic_ref", "index_hash", "tracked_hash", "untracked_hash"],
+      "additionalProperties": false,
+      "description": "R3 P0-2 unified baseline/fingerprint: head_oid + symbolic_ref pair (detached HEAD and ref changes are REJECTED even at the same OID) + content-hash components over the index, tracked modifications, and untracked paths (R2 P0-2: HEAD-only would mistake a dirty half-finished tree for untouched).",
+      "properties": {
+        "head_oid": {"type": "string", "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$"},
+        "symbolic_ref": {"type": "string", "minLength": 1, "description": "e.g. refs/heads/feat-x; a detached HEAD is recorded as the literal 'DETACHED' and always fails fingerprint assertion."},
+        "index_hash": {"$ref": "#/$defs/sha256"},
+        "tracked_hash": {"$ref": "#/$defs/sha256"},
+        "untracked_hash": {"$ref": "#/$defs/sha256"}
+      }
+    },
+    "in_flight_op": {
+      "type": "object",
+      "required": ["attempt_id", "role", "pre_spawn_fingerprint", "started_at"],
+      "additionalProperties": false,
+      "properties": {
+        "attempt_id": {"type": "string", "minLength": 1},
+        "role": {"type": "string", "enum": ["plan", "plan_review", "deliver", "qa", "triage"]},
+        "pre_spawn_fingerprint": {"$ref": "#/$defs/workspace_fingerprint"},
+        "started_at": {"type": "string", "minLength": 1}
+      }
+    },
+    "effect_journal_entry": {
+      "type": "object",
+      "required": ["idempotency_key", "action_kind", "payload", "pre_fingerprint", "status"],
+      "additionalProperties": false,
+      "description": "R3 P0-4: one EXTERNAL effect (git/filesystem/audit) of an applied decision or engine commit. Order: record intent → execute → verify post fingerprint → commit the state transition. Resume reconciles by idempotency_key + fingerprints: not-done → redo, done → skip, half-done → inflight_recovery.",
+      "properties": {
+        "idempotency_key": {"type": "string", "minLength": 1},
+        "action_kind": {"type": "string", "minLength": 1},
+        "payload": {"type": "object"},
+        "pre_fingerprint": {"$ref": "#/$defs/workspace_fingerprint"},
+        "post_fingerprint": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/workspace_fingerprint"}]},
+        "status": {"type": "string", "enum": ["intent", "done"]}
+      }
+    },
+    "decision_journal_entry": {
+      "type": "object",
+      "required": ["decision_digest", "checkpoint_id", "checkpoint_digest", "phase", "decision"],
+      "additionalProperties": false,
+      "description": "Phases: validated (digest checked; full decision content journaled + audited) → applied (the state transition and the decision take effect in the SAME atomic state persist; external effects covered by effect_journal) → consumed (the decision file moved to checkpoints/consumed/ — cleanup only, idempotently redoable).",
+      "properties": {
+        "decision_digest": {"$ref": "#/$defs/sha256"},
+        "checkpoint_id": {"type": "string", "minLength": 1},
+        "checkpoint_digest": {"$ref": "#/$defs/sha256"},
+        "phase": {"type": "string", "enum": ["validated", "applied", "consumed"]},
+        "decision": {"type": "object", "description": "The full flow-checkpoint-decision content (schemas/flow/flow-checkpoint-decision.schema.json)."},
+        "effect_journal": {
+          "type": "array",
+          "items": {"$ref": "#/$defs/effect_journal_entry"}
+        }
+      }
+    }
+  }
+}
