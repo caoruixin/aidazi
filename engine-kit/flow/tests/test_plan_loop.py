@@ -419,14 +419,19 @@ class SkillFlowTests(PlanLoopTestBase):
         self.assertIn("schema validation", eng.state.halt["reason"])
 
     def test_accepted_grant_visible_in_subsequent_spawn_prompt_bytes(self):
+        # G3: flow_plan carries registry role DEFAULTS, so round 1 already
+        # renders an effective-skills block. The grant proof therefore uses a
+        # NON-default catalog id: absent from the round-1 prompt bytes,
+        # present (with its SKILL.md binding) after the grant mounts.
         eng, rc = self.start_and_proceed(
-            self.two_round_canned(["writing-plans"]))
+            self.two_round_canned(["using-git-worktrees"]))
         self.assertEqual(rc, EXIT_PAUSED)
         prompt1 = self.adapters["plan"].history[0]["prompt"]
         prompt2 = self.adapters["plan"].history[1]["prompt"]
-        self.assertNotIn("Effective role skills", prompt1)  # pre-grant
-        self.assertIn("Effective role skills", prompt2)     # post-grant
-        self.assertIn("writing-plans", prompt2)
+        self.assertIn("Effective role skills", prompt1)  # defaults (G3)
+        self.assertNotIn("using-git-worktrees/SKILL.md", prompt1)  # pre-grant
+        self.assertIn("Effective role skills", prompt2)  # post-grant
+        self.assertIn("using-git-worktrees/SKILL.md", prompt2)
         self.assertIn("SKILL.md", prompt2)
 
     def test_grant_mounts_deliver_but_never_qa(self):
@@ -436,12 +441,22 @@ class SkillFlowTests(PlanLoopTestBase):
         deliver_cfg = effective_roles.resolve_role_config(
             self.loop.charter_for_spawn("deliver"), "deliver")
         self.assertIn("writing-plans", [s.id for s in deliver_cfg.skills])
+        # Independence = NO GRANT LEAKAGE onto the judge roles. Since G3 the
+        # judges carry their OWN registry role_defaults (flow_qa:
+        # advanced-evaluation; flow_plan_review: code-review-excellence) —
+        # the invariant is that the granted id never joins them and their
+        # sets stay exactly the defaults.
         qa_cfg = effective_roles.resolve_role_config(
             self.loop.charter_for_spawn("qa"), "qa")
-        self.assertEqual(qa_cfg.skills, ())  # independence: no grant leakage
+        self.assertEqual([s.id for s in qa_cfg.skills],
+                         ["advanced-evaluation"])
+        self.assertNotIn("writing-plans", [s.id for s in qa_cfg.skills])
         review_cfg = effective_roles.resolve_role_config(
             self.loop.charter_for_spawn("plan_review"), "plan_review")
-        self.assertEqual(review_cfg.skills, ())
+        self.assertEqual([s.id for s in review_cfg.skills],
+                         ["code-review-excellence"])
+        self.assertNotIn("writing-plans",
+                         [s.id for s in review_cfg.skills])
         # the signed charter object itself was never mutated.
         self.assertNotIn("skills", self.charter["tooling"]["plan"])
 

@@ -671,10 +671,26 @@ class RoleWiringDriftGuardTests(unittest.TestCase):
             self.assertIn(role, ls.ROLE_COLD_START)
             self.assertIn(role, ls.ROLES)
             self.assertIn(role, ls.DYNAMIC_COLDSTART)
-            # G1 placeholder: trio-only cold start, and NO root may be missing
-            # (a missing mandatory root is a non-waivable budget anomaly).
+            # G3 REAL sets: the trio prefix + the role's card under
+            # role-cards/flow/ + its compact-prompt template mirror under
+            # templates/flow/; deliberately small (PLAN §5.1), and NO root
+            # may be missing (a missing mandatory root is a non-waivable
+            # budget anomaly).
             roots = ls.role_cold_start_roots(role)
-            self.assertEqual(roots, list(ls.GOVERNANCE_TRIO))
+            self.assertEqual(roots[:len(ls.GOVERNANCE_TRIO)],
+                             list(ls.GOVERNANCE_TRIO))
+            extras = roots[len(ls.GOVERNANCE_TRIO):]
+            self.assertTrue(extras, f"{role}: G3 must fill the real set")
+            cards = [p for p, purpose in extras
+                     if purpose == "role_card"
+                     and p.startswith("role-cards/flow/")]
+            self.assertEqual(len(cards), 1, f"{role}: exactly one flow card")
+            self.assertTrue(
+                any(p.startswith("templates/flow/compact-")
+                    for p, _ in extras),
+                f"{role}: compact-prompt template mirror missing")
+            self.assertLessEqual(len(extras), 3,
+                                 f"{role}: cold-start set must stay small")
             sized = ls.size_load_set(roots, repo_root=ls.REPO_ROOT_DEFAULT)
             self.assertEqual(sized["missing"], [])
             self.assertGreater(sized["total_bytes"], 0)
@@ -752,8 +768,11 @@ class EffectiveRoleConfigFlowAliasTests(unittest.TestCase):
         cfg = erc.resolve_role_config(_flow_charter(), "plan",
                                       framework_root=_REPO_ROOT)
         self.assertEqual(cfg.role, "flow_plan")
-        # No flow role_defaults exist yet (G3) ⇒ no skills mounted.
-        self.assertEqual(cfg.skills, ())
+        # G3: registry role_defaults for flow_plan resolve through the
+        # flow_* alias (PLAN §5.1 defaults, in registry order).
+        self.assertEqual([s.id for s in cfg.skills],
+                         ["writing-plans", "brainstorming",
+                          "architecture-decision-records"])
 
     def test_internal_flow_key_accepted_too(self):
         cfg = erc.resolve_role_config(_flow_charter(), "flow_qa",

@@ -26,6 +26,14 @@ role_defaults:
   dev:           [test-driven-development]
   code_reviewer: [code-review-excellence]
   acceptance:    [advanced-evaluation]   # ⚠ changing this invalidates §3.6 calibration
+  # Flow-mode internal roles (flow-orchestration PLAN §5.1; experimental,
+  # charter opt-in orchestration_mode: flow). Judge-side defaults
+  # (flow_plan_review / flow_qa) are NEVER extended by plan-requested grants
+  # (engine-kit/flow/skills_select.py — judge independence).
+  flow_plan:        [writing-plans, brainstorming, architecture-decision-records]
+  flow_plan_review: [code-review-excellence]
+  flow_deliver:     [test-driven-development]
+  flow_qa:          [advanced-evaluation]
 
 # ─────────────────────────────────────────────────────────────────────────
 # Vendored skills  (committed under skills/vendored/, pinned in skills.lock)

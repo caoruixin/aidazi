@@ -168,13 +168,35 @@ TASK_SCOPED_COLD_START: dict = {
 
 #: Flow-mode roles (flow-orchestration PLAN §5.3-bis; internal flow_* keys per the
 #: effective_role_config descriptor registry — drift-guard-tested against it).
-#: G1 PLACEHOLDER cold-start sets: the always-load governance trio ONLY (prepended
-#: by role_cold_start_roots for every role) — deliberately EMPTY per-role lists so
-#: no root is missing (a missing mandatory root is a non-waivable context-budget
-#: anomaly). Cluster G3 lands role-cards/flow/*.md + the flow briefing docs, fills
-#: these lists, and regenerates data/context_budget_baseline.yaml.
+#: G3 REAL cold-start sets (PLAN §5.1: trio + role card + the compact-prompt
+#: template mirror + necessary templates, DELIBERATELY SMALL): the governance trio
+#: is prepended by role_cold_start_roots for every role; each flow role then loads
+#: its card + the template mirroring its engine-projected compact prompt (the
+#: dispatched prompt itself is run-dynamic — see DYNAMIC_COLDSTART). flow_plan
+#: additionally loads the 11-section plan skeleton it authors against.
+#: governance/flow-governance.md is an ON-DEMAND pointer in every card, NOT a
+#: cold-start load (matching PLAN §5.1's deliberate-small list — its substance
+#: reaches judge spawns via the projected severity-rubric/boundary blocks).
 FLOW_ROLES: tuple = ("flow_plan", "flow_plan_review", "flow_deliver", "flow_qa")
-_FLOW_ROLE_COLD_START: dict = {role: [] for role in FLOW_ROLES}
+_FLOW_ROLE_COLD_START: dict = {
+    "flow_plan": [
+        ("role-cards/flow/plan-agent.md", "role_card"),
+        ("templates/flow/compact-plan-prompt.md", "briefing"),
+        ("templates/flow/flow-plan-doc.md", "briefing"),
+    ],
+    "flow_plan_review": [
+        ("role-cards/flow/plan-review-agent.md", "role_card"),
+        ("templates/flow/compact-plan-review-prompt.md", "briefing"),
+    ],
+    "flow_deliver": [
+        ("role-cards/flow/flow-deliver-agent.md", "role_card"),
+        ("templates/flow/compact-flow-deliver-prompt.md", "briefing"),
+    ],
+    "flow_qa": [
+        ("role-cards/flow/qa-agent.md", "role_card"),
+        ("templates/flow/compact-qa-prompt.md", "briefing"),
+    ],
+}
 ROLE_COLD_START.update(_FLOW_ROLE_COLD_START)
 
 #: CONDITIONAL hard-constraint source (NOT in the skills-off baseline above). All five
