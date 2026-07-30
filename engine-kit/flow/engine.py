@@ -371,6 +371,19 @@ class FlowEngine:
             self, kind: str,
             fn: Callable[[DecisionJournalEntry], None],
             *, external_effect: bool = False) -> None:
+        """Register the `applied`-phase transition for one action kind. The
+        applier mutates state ONLY — never saves (the journal machinery owns
+        the single atomic persist); ``external_effect=True`` additionally
+        requires an effect executor before the kind becomes ingestable.
+
+        NOTE for Cluster C's ``retry`` applier (verification P2-3): after a
+        MUTATING-role AdapterError the InFlightOp deliberately stays OPEN while
+        the state is halted at deliver_gate_hard_fail, and
+        ``_reconcile_in_flight`` does not run for halted states — so a retry
+        applier MUST either reconcile the recorded pre-spawn fingerprint
+        itself or explicitly clear ``state.in_flight_op`` (a deliberate
+        abandon) before re-entering the dispatching state; otherwise the retry
+        blind-respawns over a possibly-moved workspace."""
         self._decision_appliers[kind] = fn
         if external_effect:
             self._effect_action_kinds.add(kind)
@@ -472,11 +485,26 @@ class FlowEngine:
         self.state = st
         self._audit("flow_resume", {"state": st.state,
                                     "spawn_count": st.spawn_count})
+        self._save_state()  # commit the head through flow_resume (P2-7)
         self._reconcile_decision_journal()
         if self.state.state not in (STATE_HALTED, STATE_DONE):
             self._reconcile_in_flight()
 
     def _verify_audit_chain(self, st: FlowState) -> None:
+        """Resume-time ledger verification: the hash chain must be intact AND
+        the persisted ``audit_chain_head`` must be an event hash ON the chain
+        (a prefix commitment — a foreign/rewritten ledger fails).
+
+        HONEST WINDOW (verification P2-7): this is a MEMBERSHIP check, not a
+        tail check. Events appended AFTER the last state persist (the engine
+        commits the head with the next ``_save_state``; hard-fail/budget/resume
+        paths save immediately after their trailing audit event to keep this
+        window minimal) are not covered by any persisted commitment — their loss
+        by truncation back to the saved head is undetectable IN PRINCIPLE (the
+        commitment that would prove them is exactly what a crash prevented
+        writing). A tolerant tail check cannot close this: the tolerance set
+        (legitimate post-head events) and the undetectable set are the same.
+        The chain itself still makes any INTERIOR tamper/truncation detectable."""
         if not os.path.isfile(self._ledger_path):
             raise FlowHardFail(
                 f"audit ledger missing at {self._ledger_path!r} — a flow with "
@@ -810,6 +838,9 @@ class FlowEngine:
         self._audit("gate_hard_fail",
                     {"state": state, "reason": reason,
                      "checkpoint": os.path.relpath(path, self.run_dir)})
+        # Commit the chain head THROUGH the trailing audit event (P2-7: keep
+        # the membership-check window to genuine crash races only).
+        self._save_state()
         return FlowHardFail(reason, state=state,
                             checkpoint_id=CHECKPOINT_DELIVER_GATE_HARD_FAIL,
                             checkpoint_path=path)
@@ -873,6 +904,7 @@ class FlowEngine:
         self._audit("budget_exceeded",
                     {"state": current, "elapsed_minutes": round(elapsed_min, 1),
                      "max_wall_clock_minutes": max_min})
+        self._save_state()  # commit the head through the trailing event (P2-7)
         return True
 
     def _assert_signoff_fresh(self) -> None:
@@ -1009,15 +1041,21 @@ class FlowEngine:
         kind = str((entry.decision.get("action") or {}).get("kind"))
         if kind not in self._effect_action_kinds:
             return True  # no external effect for this action kind
-        executor = self._effect_executors.get(kind)
-        if executor is None:
-            raise FlowHardFail(
-                f"effect executor for action kind {kind!r} is not registered — "
-                f"cannot execute/reconcile its external effect (fail-closed)")
         eff = entry.effect_journal[-1] if entry.effect_journal else None
         if eff is not None and eff.status == EFFECT_DONE:
-            return True  # done → skip
+            return True  # done → skip (needs no executor)
         current = workspace_fingerprint(self.repo_dir, allow_detached=True)
+        if eff is None or not current.diff(eff.pre_fingerprint):
+            # about to EXECUTE (fresh intent) or REDO (intent, workspace still
+            # at the recorded pre state) — only these paths need the executor.
+            # Half-done detection below stays available even when the owning
+            # cluster's executor is not wired (the human must still be told).
+            executor = self._effect_executors.get(kind)
+            if executor is None:
+                raise FlowHardFail(
+                    f"effect executor for action kind {kind!r} is not "
+                    f"registered — cannot execute/reconcile its external "
+                    f"effect (fail-closed)")
         if eff is None:
             eff = EffectJournalEntry(
                 idempotency_key=f"{entry.decision_digest[:24]}:{kind}",
@@ -1035,6 +1073,15 @@ class FlowEngine:
             self._save_state()  # intent persisted BEFORE execution
         elif current.diff(eff.pre_fingerprint):
             diff = current.diff(eff.pre_fingerprint)
+            # Verification P0: this branch runs while the state is (by
+            # construction) HALTED at the pause the decision resolves — using
+            # self.state.state here would clobber the ORIGINAL resume target
+            # with the literal 'halted', making every later resolution of the
+            # escalation dead-end as ENDED. Carry the LIVE pause's target
+            # forward instead (fallback: the current state, for the defensive
+            # no-pause case).
+            escalation_resume = ((self.state.halt or {}).get("halt_resume_state")
+                                 or self.state.state)
             self._fire_checkpoint(
                 CHECKPOINT_INFLIGHT_RECOVERY,
                 context_md=(
@@ -1046,7 +1093,7 @@ class FlowEngine:
                 options_md=("- respawn (confirm re-execution)\n"
                             "- revert_and_resume (target fingerprint)\n"
                             "- abort (rationale)"),
-                resume_state=self.state.state,
+                resume_state=escalation_resume,
                 reason=f"half-done external effect {kind!r}")
             return False
         expected_post = executor(dict(eff.payload), eff.pre_fingerprint)
@@ -1092,11 +1139,32 @@ class FlowEngine:
     def _reconcile_decision_journal(self) -> None:
         """Resume-time crash recovery across the three phase boundaries:
         validated → re-drive effects + apply; applied → redo the (idempotent)
-        consume cleanup; consumed → nothing."""
+        consume cleanup; consumed → nothing.
+
+        ORPHANED validated entries are never re-driven: a validated entry is
+        actionable only while the pause it was authored against is still the
+        LIVE pause (an interrupted apply leaves state.halt untouched, so the
+        digests match). When the pause has been SUPERSEDED — e.g. a half-done
+        effect escalated to a NEW inflight_recovery instance — re-driving the
+        old entry would re-fire the escalation with a fresh instance digest on
+        EVERY resume, invalidating whatever decision the human just authored
+        against the live pause (an unresolvable flow). The orphan stays in the
+        journal as an audit artifact; the human resolves the live pause with a
+        fresh decision."""
         assert self.state is not None
         for entry in self.state.decision_journal:
             if entry.phase == PHASE_CONSUMED:
                 continue
+            if entry.phase == PHASE_VALIDATED:
+                live_digest = (self.state.halt or {}).get("checkpoint_digest")
+                if entry.checkpoint_digest != live_digest:
+                    self._audit("decision_orphaned", {
+                        "decision_digest": entry.decision_digest,
+                        "checkpoint_id": entry.checkpoint_id,
+                        "checkpoint_digest": entry.checkpoint_digest,
+                        "live_checkpoint_digest": live_digest,
+                    })
+                    continue
             self._apply_journal_entry(entry, source_path=None)
             if self.state.state == STATE_HALTED:
                 return  # a half-done effect escalated — stop reconciling

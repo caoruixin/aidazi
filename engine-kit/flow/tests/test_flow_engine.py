@@ -489,8 +489,11 @@ class EffectJournalTests(EngineTestBase):
 
         def executor(payload, pre_fp):
             calls.append(payload)
-            if os.path.exists(self.offending):
-                os.unlink(self.offending)  # the synthetic "revert"
+            # the synthetic "revert": remove whatever the scenario scattered
+            for leftover in (self.offending,
+                             os.path.join(self.repo, "partial-effect.txt")):
+                if os.path.exists(leftover):
+                    os.unlink(leftover)
             return WorkspaceFingerprint.from_dict(payload[target_key])
         executor.calls = calls
         return executor
@@ -598,6 +601,10 @@ class EffectJournalTests(EngineTestBase):
         st = read_state_json(self.run_dir)
         self.assertEqual(st["halt"]["checkpoint_id"],
                          CHECKPOINT_INFLIGHT_RECOVERY)
+        # P0 (verification round): the escalation carries FORWARD the original
+        # pause's resume target — never the literal 'halted' (which would make
+        # every later resolution dead-end as ENDED).
+        self.assertEqual(st["halt"]["halt_resume_state"], STATE_DELIVER_PENDING)
         self.assertIn("HALF-DONE",
                       open(os.path.join(self.run_dir,
                                         st["halt"]["checkpoint_path"]),
@@ -606,8 +613,94 @@ class EffectJournalTests(EngineTestBase):
         self.assertEqual(entry["phase"], PHASE_VALIDATED)
         self.assertEqual(entry["effect_journal"][0]["status"], EFFECT_INTENT)
 
+    def test_half_done_escalation_then_revert_decision_resumes_original_target(self):
+        """P0 follow-through (verification round): crash mid-effect →
+        escalation → the human's revert_and_resume against the LIVE pause →
+        the flow RESUMES driving toward the ORIGINAL resume target — never a
+        terminal ENDED. Every step uses a FRESH engine (the CLI reality)."""
+        eng, fp = self._paused_at_inflight_recovery()  # pause #1 → deliver_pending
+
+        class Boom(RuntimeError):
+            pass
+
+        def half_doing_executor(payload, pre_fp):
+            with open(os.path.join(self.repo, "partial-effect.txt"), "w") as fh:
+                fh.write("partial\n")
+            raise Boom("crash mid-effect")
+        eng.register_effect_executor("revert_and_resume", half_doing_executor)
+        dp = self._revert_decision(eng, fp)
+        with self.assertRaises(Boom):
+            eng.ingest_decision(dp)
+
+        # fresh engine: reconcile finds the half-done effect → escalation
+        # (pause #2) CARRYING the original resume target (the P0 fix).
+        eng2 = self.engine()
+        self.assertEqual(eng2.run(resume=True), EXIT_PAUSED)
+        st = read_state_json(self.run_dir)
+        self.assertEqual(st["halt"]["checkpoint_id"],
+                         CHECKPOINT_INFLIGHT_RECOVERY)
+        self.assertEqual(st["halt"]["halt_resume_state"], STATE_DELIVER_PENDING)
+
+        # ANOTHER fresh engine ingests the human's revert decision authored
+        # against the LIVE pause (#2). The orphaned first revert entry must
+        # NOT re-fire a new escalation instance and invalidate this decision.
+        eng3 = self.engine()
+        executor = self._synthetic_executor()
+        eng3.register_effect_executor("revert_and_resume", executor)
+        dp2 = os.path.join(self.tmp, "d-revert-2.json")
+        write_decision(dp2, FLOW_ID, st["halt"], "revert_and_resume",
+                       action_fields={"target_fingerprint": fp.to_dict()})
+        eng3.ingest_decision(dp2)
+        self.assertEqual(len(executor.calls), 1)
+        st = read_state_json(self.run_dir)
+        self.assertEqual(st["state"], STATE_DELIVER_PENDING)  # NOT halted/ENDED
+        self.assertNotIn("in_flight_op", st)
+        self.assertEqual(st["decision_journal"][-1]["phase"], PHASE_CONSUMED)
+        # the abandoned first revert stays journaled as an orphan artifact
+        self.assertEqual(st["decision_journal"][1]["phase"], PHASE_VALIDATED)
+
+        # and the flow actually DRIVES again toward the original target: a
+        # fresh resume reaches the deliver_pending handler (Cluster C stub) —
+        # it is NOT a terminal rc11 ENDED.
+        eng4 = self.engine()
+        with self.assertRaises(FlowHardFail) as ctx:
+            eng4.run(resume=True)
+        self.assertIn("Cluster C", ctx.exception.reason)
+
+
+class _KillerAdapter(MockAdapter):
+    """Simulates a hard kill INSIDE adapter.spawn — a raw exception, NOT an
+    AdapterError (P2-1: pins the persist-before-dispatch ordering)."""
+
+    def spawn(self, role, prompt, tools, schema, **kw):
+        raise RuntimeError("killed inside adapter.spawn")
+
 
 class SpawnBoundaryTests(EngineTestBase):
+    def test_kill_inside_adapter_pins_persist_before_dispatch(self):
+        eng = self.start_paused()
+        self.proceed_to_plan_pending(eng)
+        eng.adapters["plan"] = _KillerAdapter({}, harness="mock")
+        eng.register_handler(
+            STATE_PLAN_PENDING, lambda: eng._spawn(ROLE_PLAN, "kill prompt",
+                                                   "plan"))
+        with self.assertRaises(RuntimeError):
+            eng.run(resume=True)
+        # the bumped spawn_count + open InFlightOp were persisted BEFORE the
+        # dispatch, so the crash is visible on disk (engine _spawn ordering)
+        st = read_state_json(self.run_dir)
+        self.assertEqual(st["spawn_count"], 1)
+        self.assertEqual(st["in_flight_op"]["role"], ROLE_PLAN)
+        self.assertEqual(st["in_flight_op"]["attempt_id"], f"{FLOW_ID}-a0001")
+        self.assertRegex(
+            st["in_flight_op"]["pre_spawn_fingerprint"]["head_oid"],
+            r"^[0-9a-f]{40}")
+        # ...and the AS-DISPATCHED prompt transcript already exists; no output
+        tdir = os.path.join(self.run_dir, "audit", "transcripts")
+        with open(os.path.join(tdir, "0001__plan__prompt.md")) as fh:
+            self.assertIn("kill prompt", fh.read())
+        self.assertFalse(os.path.exists(
+            os.path.join(tdir, "0001__plan__output.json")))
     def test_adapter_error_becomes_gate_hard_fail_checkpoint(self):
         eng = self.start_paused()  # adapters carry NO canned responses
         self.proceed_to_plan_pending(eng)

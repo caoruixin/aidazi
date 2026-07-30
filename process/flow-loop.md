@@ -136,8 +136,12 @@ HEAD or a same-OID branch switch NEVER satisfies a fingerprint assertion.
 #### 6. `deliver_gate_hard_fail`
 - **Trigger**: the engine-run eval gate (`tooling.eval.cmd`) fails after the
   single permitted re-spawn (`eval_retry_used`) — at first deliver OR at any
-  post-triage eval gate; also an AdapterError / schema-invalid verdict from a
-  deliver/triage spawn.
+  post-triage eval gate; also an AdapterError / schema-invalid verdict (or a
+  pre-spawn fingerprint refusal) from ANY flow-role spawn — plan / plan_review
+  / deliver / qa / triage. The closed checkpoint enum has no per-role
+  hard-fail variant, so every spawn hard-fault fires THIS checkpoint with the
+  failing role and state recorded in the checkpoint context; `retry` re-enters
+  the state that failed.
 - **Actions**: `retry` (one more human-authorized attempt, e.g. after an
   environment fix) · `re_scope` (rationale) · `abort`.
 - **Resume**: `retry` → re-enter `deliver_pending` (or `triage_fix_pending`)
@@ -205,3 +209,19 @@ HEAD or a same-OID branch switch NEVER satisfies a fingerprint assertion.
   clean ⇒ the quarantined verdict is released to the normal consume path.
   `abort` → `halted`. The engine NEVER reverts silently — only on the explicit
   human decision.
+
+#### `budget_exceeded` *(engine-runtime; NOT decision-resumable in v1)*
+- **Trigger**: the engine's injected-clock wall-clock guard finds elapsed time
+  past `budget.max_wall_clock_minutes`, checked before dispatching any state
+  handler. The flow writes this checkpoint (recording the state it halted in)
+  and halts.
+- **Actions**: NONE ingestible — honestly: the closed
+  `flow-checkpoint-decision` checkpoint enum binds no action to
+  `budget_exceeded`, so a decision file targeting it is schema-rejected.
+- **Resume**: there is NO in-engine exit in v1. Raising the budget in the
+  charter does not reopen the flow either — the engine fail-closes resume on
+  ANY charter content drift (a mid-run charter edit would silently change
+  routing/authority, and v1 has no authorized-charter-delta channel). A
+  budget-halted flow is abandoned, or the work restarts as a fresh flow under
+  a larger budget. An authorized budget-raise channel (signoff-delta style) is
+  an explicit v2 / post-Cluster-B follow-up.
