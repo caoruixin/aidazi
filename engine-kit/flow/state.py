@@ -353,6 +353,11 @@ class FlowState:
     #: rearm/re_scope), one-shot re_scope guidance, and the latest plan-review
     #: verdict transcript ref projected into the next plan revision.
     plan_loop: Optional[dict] = None
+    #: Cluster D — QA↔triage loop bookkeeping: the dry-stop accumulator, human
+    #: round grants (+ justification), the round-scoped triage eval-retry
+    #: latch, the last consumed QA verdict ref (triage prompt authority), and
+    #: the quarantined-verdict ref while a qa_allowlist_violation pause is open.
+    qa_loop: Optional[dict] = None
     pre_deliver_baseline: Optional[WorkspaceFingerprint] = None
     qa_round_baseline: Optional[WorkspaceFingerprint] = None
     signoff_ref: Optional[str] = None
@@ -389,6 +394,8 @@ class FlowState:
                if self.skill_grant is not None else {}),
             **({"plan_loop": dict(self.plan_loop)}
                if self.plan_loop is not None else {}),
+            **({"qa_loop": dict(self.qa_loop)}
+               if self.qa_loop is not None else {}),
             **({"pre_deliver_baseline": self.pre_deliver_baseline.to_dict()}
                if self.pre_deliver_baseline is not None else {}),
             **({"qa_round_baseline": self.qa_round_baseline.to_dict()}
@@ -435,6 +442,8 @@ class FlowState:
                          if d.get("skill_grant") is not None else None),
             plan_loop=(dict(d["plan_loop"])
                        if d.get("plan_loop") is not None else None),
+            qa_loop=(dict(d["qa_loop"])
+                     if d.get("qa_loop") is not None else None),
             pre_deliver_baseline=(WorkspaceFingerprint.from_dict(pre)
                                   if pre is not None else None),
             qa_round_baseline=(WorkspaceFingerprint.from_dict(qab)

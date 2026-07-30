@@ -40,6 +40,7 @@ try:
     from .state import FlowHardFail  # noqa: E402
     from . import deliver as flow_deliver  # noqa: E402
     from . import plan_loop as flow_plan_loop  # noqa: E402
+    from . import qa_loop as flow_qa_loop  # noqa: E402
     from . import signoff as flow_signoff  # noqa: E402
 except ImportError:  # pragma: no cover - script execution (no package context)
     if _THIS_DIR not in sys.path:
@@ -50,6 +51,7 @@ except ImportError:  # pragma: no cover - script execution (no package context)
     from state import FlowHardFail  # noqa: E402
     import deliver as flow_deliver  # noqa: E402
     import plan_loop as flow_plan_loop  # noqa: E402
+    import qa_loop as flow_qa_loop  # noqa: E402
     import signoff as flow_signoff  # noqa: E402
 
 #: The four charter-routed flow roles (triage rides the deliver adapter).
@@ -174,10 +176,14 @@ def build_parser() -> argparse.ArgumentParser:
                         "Refused when the flow is not at plan signoff or the "
                         "plan review has not PASSed")
     p.add_argument("--signer", default=None,
-                   help="signer identity recorded on --sign-plan "
+                   help="signer identity recorded on --sign-plan/--sign-ship "
                         "(default: $USER, else 'human')")
     p.add_argument("--sign-ship", action="store_true",
-                   help="(Cluster D) human ship signoff")
+                   help="human ship signoff: author the ship-variant "
+                        "flow-checkpoint-decision from LIVE state (all five "
+                        "bindings) and ingest it — or, with --decision FILE, "
+                        "validate + ingest a provided ship decision. Refused "
+                        "when the flow is not paused at flow_ship_signoff")
     return p
 
 
@@ -185,11 +191,6 @@ def main(argv: Optional[list[str]] = None, *,
          now: Optional[Callable[[], str]] = None) -> int:
     args = build_parser().parse_args(argv)
     now = now or _default_now
-
-    if args.sign_ship:
-        print("flow: --sign-ship is the ship-signoff surface and lands in "
-              "Cluster D (QA 循环/ship) — not available in this build.")
-        return EXIT_INVALID
 
     try:
         with open(args.charter, "r", encoding="utf-8") as fh:
@@ -213,23 +214,35 @@ def main(argv: Optional[list[str]] = None, *,
         return EXIT_INVALID
 
     resuming = bool(args.resume or args.decision)
+    if args.sign_plan and args.sign_ship:
+        print("flow: --sign-plan and --sign-ship are two different discrete "
+              "signing acts — one per invocation")
+        return EXIT_INVALID
     if args.sign_plan and (resuming or args.requirement):
         print("flow: --sign-plan is a discrete signing act on an EXISTING "
               "paused flow; it cannot combine with --resume/--decision/"
               "--requirement (sign first, then --resume separately)")
+        return EXIT_INVALID
+    if args.sign_ship and (args.resume or args.requirement):
+        print("flow: --sign-ship is a discrete signing act on an EXISTING "
+              "flow paused at flow_ship_signoff; it cannot combine with "
+              "--resume/--requirement (--decision FILE is allowed: a "
+              "provided ship decision is validated + ingested)")
         return EXIT_INVALID
     if resuming and args.requirement:
         print("flow: --requirement is a FRESH-start input; it cannot combine "
               "with --resume/--decision (the snapshot in the run home is the "
               "authority)")
         return EXIT_INVALID
-    if not resuming and not args.sign_plan and not args.requirement:
+    if not resuming and not args.sign_plan and not args.sign_ship \
+            and not args.requirement:
         print("flow: a fresh start requires --requirement <file>")
         return EXIT_INVALID
-    if (resuming or args.sign_plan) and not (args.flow_id or args.run_dir):
-        print("flow: --resume/--decision/--sign-plan needs --flow-id (or "
-              "--run-dir) to locate the existing run home (a derived default "
-              "id would point at a NEW empty run)")
+    if (resuming or args.sign_plan or args.sign_ship) \
+            and not (args.flow_id or args.run_dir):
+        print("flow: --resume/--decision/--sign-plan/--sign-ship needs "
+              "--flow-id (or --run-dir) to locate the existing run home (a "
+              "derived default id would point at a NEW empty run)")
         return EXIT_INVALID
 
     flow_id = args.flow_id or default_flow_id(charter, now)
@@ -245,9 +258,29 @@ def main(argv: Optional[list[str]] = None, *,
         )
         flow_plan_loop.wire(engine)  # Cluster B: plan loop + signoff surface
         flow_deliver.wire(engine)    # Cluster C: deliver step + retry applier
+        flow_qa_loop.wire(engine)    # Cluster D: qa loop + triage + ship
     except (FlowHardFail, ValueError, OSError) as exc:
         print(f"flow: cannot construct engine — {exc}")
         return EXIT_INVALID
+
+    if args.sign_ship:
+        signer = args.signer or os.environ.get("USER") or "human"
+        try:
+            if args.decision:
+                engine.ingest_decision(args.decision)
+            else:
+                decision, path = flow_qa_loop.sign_ship(engine, signer=signer)
+                print(f"flow: ship decision authored by {signer!r}: {path}")
+                engine.ingest_decision(path)
+            rc = engine.run(resume=True)
+        except FlowHardFail as exc:
+            print(f"flow: --sign-ship REFUSED — {exc.reason}")
+            return EXIT_INVALID
+        if rc == EXIT_DONE:
+            print("flow: DONE — shipped.")
+        elif rc == EXIT_ENDED:
+            print(f"flow: ENDED by human decision. rc={EXIT_ENDED}")
+        return rc
 
     if args.sign_plan:
         signer = args.signer or os.environ.get("USER") or "human"

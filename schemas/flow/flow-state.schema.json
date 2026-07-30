@@ -200,6 +200,60 @@
         }
       }
     },
+    "qa_loop": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Cluster D QA↔triage loop bookkeeping (PLAN §4.2 qa_pending/triage_fix_pending). state.qa_round is the COMMITTED QA-round counter (ledger qa rounds past it are an uncommitted fold from a crashed step, rewound on re-entry); this object carries the dry-stop accumulator, human round grants (qa_round_cap_exceeded → grant_rounds, justification recorded), the per-round triage eval-retry latch (round-scoped so a crash can never mint a second in-envelope retry and a NEW round always gets its own single retry), the last consumed QA verdict ref (the triage prompt authority), and the QUARANTINED verdict ref while a qa_allowlist_violation pause is open (stored under rounds/qa/, NOT triaged; released to the normal consume path only after extend_allowlist re-runs the guard clean, discarded on revert_and_resume).",
+      "properties": {
+        "rounds_since_new_finding": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "granted_rounds": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Cumulative extra QA rounds granted by qa_round_cap_exceeded grant_rounds decisions; effective cap = charter tooling.qa.loop.max_rounds + granted_rounds."
+        },
+        "grants": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["additional_rounds", "rationale"],
+            "additionalProperties": false,
+            "properties": {
+              "additional_rounds": {"type": "integer", "minimum": 1},
+              "rationale": {"type": "string", "minLength": 1}
+            }
+          },
+          "description": "The over-cap discipline: every grant's written justification, state-visible (the full decision is also journaled + audited)."
+        },
+        "triage_eval_retry_round": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "The QA round whose triage eval gate burned its single retry (persisted BEFORE the retry spawn — crash-safe; a different round is a fresh gate with a fresh single retry)."
+        },
+        "last_qa_verdict": {
+          "type": "object",
+          "required": ["path", "sha256", "round"],
+          "additionalProperties": false,
+          "properties": {
+            "path": {"type": "string", "minLength": 1},
+            "sha256": {"$ref": "#/$defs/sha256"},
+            "round": {"type": "integer", "minimum": 1}
+          }
+        },
+        "quarantined_verdict": {
+          "type": "object",
+          "required": ["path", "sha256", "round"],
+          "additionalProperties": false,
+          "properties": {
+            "path": {"type": "string", "minLength": 1},
+            "sha256": {"$ref": "#/$defs/sha256"},
+            "round": {"type": "integer", "minimum": 1}
+          }
+        }
+      }
+    },
     "pre_deliver_baseline": {
       "$ref": "#/$defs/workspace_fingerprint"
     },

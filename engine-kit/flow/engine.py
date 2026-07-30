@@ -359,6 +359,13 @@ class FlowEngine:
         #: Which action kinds carry an external effect (effect-journal REQUIRED;
         #: ingestion refuses these kinds until an executor is registered).
         self._effect_action_kinds: set[str] = {"revert_and_resume"}
+        # Kind-specific PRE-JOURNAL decision validators (Cluster D): fn(decision)
+        # raising FlowHardFail REFUSES the decision BEFORE anything is journaled
+        # (e.g. the ship variant's five-binding verification — a mismatch must
+        # be a clean refusal, never a validated-but-unappliable journal entry
+        # that would re-raise on every later resume). Run AFTER every chassis
+        # identity/pause check, immediately before phase 1.
+        self._decision_validators: dict[str, Callable[[dict], None]] = {}
         # Signoff freshness verifier: fn(engine) raising FlowHardFail on stale
         # (Cluster B). Until wired, any post-signoff assertion fails CLOSED.
         self._signoff_freshness_check: Optional[
@@ -412,6 +419,14 @@ class FlowEngine:
                          Optional[WorkspaceFingerprint]]) -> None:
         self._effect_action_kinds.add(kind)
         self._effect_executors[kind] = fn
+
+    def register_decision_validator(
+            self, kind: str, fn: Callable[[dict], None]) -> None:
+        """Register a kind-specific PRE-JOURNAL validator: ``fn(decision)``
+        raises FlowHardFail to refuse the decision fail-closed BEFORE it is
+        journaled (Cluster D: ship binding verification, arbitrate coverage,
+        allowlist-delta completeness, revert-target sanity)."""
+        self._decision_validators[kind] = fn
 
     def set_signoff_freshness_check(
             self, fn: Callable[["FlowEngine"], None]) -> None:
@@ -1020,6 +1035,11 @@ class FlowEngine:
                 f"decision action kind {kind!r} carries an external effect but "
                 f"no effect executor is registered (lands in Cluster D) — "
                 f"refusing BEFORE journaling (fail-closed)")
+        kind_validator = self._decision_validators.get(kind)
+        if kind_validator is not None:
+            # Kind-specific pre-journal verification (Cluster D) — a raise here
+            # is a clean refusal: nothing journaled, the pause stays live.
+            kind_validator(decision)
         # ---- phase 1: validated (full decision content journaled + audited) --
         entry = DecisionJournalEntry(
             decision_digest=expected,

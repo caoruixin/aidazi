@@ -425,6 +425,357 @@ def project_deliver_prompt(*, flow_id: str, mission: dict, plan_doc: dict,
     return "\n".join(p for p in parts if p)
 
 
+def _qa_output_contract_block() -> str:
+    return (
+        "## Output contract (schemas/flow/flow-qa-verdict.schema.json)\n"
+        "Return EXACTLY ONE JSON object, nothing else:\n"
+        "```json\n"
+        "{\n"
+        '  "schema": "flow-qa-verdict@1",\n'
+        '  "round": <this round number>,\n'
+        '  "decision": "pass" | "fail",\n'
+        '  "blocking_count": <N P0 + M P1, from YOUR findings below>,\n'
+        '  "summary": "<one-paragraph judgment>",\n'
+        '  "findings": [\n'
+        "    {\n"
+        '      "id": "<stable id, e.g. QA-1>",\n'
+        '      "severity": "P0" | "P1" | "P2",\n'
+        '      "evidence": ["<file:line or file:line-line>", ...],\n'
+        '      "repro": "<the REAL commands you ran + the REAL output tail '
+        'that reproduces it>",\n'
+        '      "rationale": "<issue — why it matters — fix direction>"\n'
+        "    }\n"
+        "  ],\n"
+        '  "artifacts": ["<report-dir path of evidence you wrote>", ...],\n'
+        '  "investigated_false_positives": [\n'
+        '    {"claim": "<what you suspected>",\n'
+        '     "why_not_a_finding": "<what ruled it out>"}\n'
+        "  ],\n"
+        '  "tests_added": ["<test file/id you authored>", ...],\n'
+        '  "environmental_failures": [\n'
+        '    {"description": "<environment-attributed failure>",\n'
+        '     "evidence": "<real output>"}\n'
+        "  ]\n"
+        "}\n"
+        "```\n"
+        "- `decision` MUST be `pass` iff your findings contain ZERO P0/P1 —\n"
+        "  the exact `NO P0/P1 ISSUES` claim (P2s may still be listed).\n"
+        "- A finding WITHOUT an executed repro is schema-invalid; format each\n"
+        "  finding as `[P0|P1] file:line — issue — why — fix`.\n"
+        "- `investigated_false_positives` is MANDATORY (empty list allowed):\n"
+        "  suspicions you chased and ruled out are REPORTED, never dropped.\n"
+        "- Environmental failures go in `environmental_failures`, NEVER into\n"
+        "  findings — they must not inflate the blocking count.\n"
+    )
+
+
+def project_qa_prompt(*, flow_id: str, mission: dict, plan_doc: dict,
+                      round_number: int,
+                      write_allowlist: Sequence[str],
+                      do_not_touch: Sequence[str],
+                      report_dir: str,
+                      stack_recipe: str = "",
+                      deliberately_not_delivered: Sequence[str] = (),
+                      env_fixtures: Sequence[dict] = (),
+                      reverify_round_context: str = "") -> str:
+    """The flow_qa spawn projection (Cluster D; PLAN §4.2 qa_pending + §5.4
+    compact-qa-prompt shape). Round 1 verifies the whole delivery; round ≥ 2
+    re-verifies with ``reverify_round_context`` (prior findings + fixes
+    applied + deliberate out-of-scope + pre-declared environmental failures +
+    重点复核 focus) projected by the engine."""
+    mission_id = str((mission or {}).get("id", ""))
+    mission_goal = str((mission or {}).get("goal", ""))
+    plan_path = str((plan_doc or {}).get("path", ""))
+    plan_sha = str((plan_doc or {}).get("sha256", ""))
+    plan_version = (plan_doc or {}).get("version", "?")
+    parts: list[str] = [
+        f"# Flow QA Agent — flow `{flow_id}`, QA round {round_number}\n",
+        ("You are the INDEPENDENT QA agent of the aidazi flow chain "
+         "(different model + isolated stack from the deliverer). "
+         "先读计划与交付记录，这是你的需求书 — the human-signed plan IS the "
+         "requirements document; judge the delivery against it end-to-end.\n"),
+        "## Mission (charter fragment)\n"
+        f"- id: {mission_id}\n"
+        f"- goal: {mission_goal}\n",
+        "## The signed plan (your requirements document)\n"
+        f"- read it from the repo: `{plan_path}`\n"
+        f"- verify before starting: sha256 `{plan_sha}` (v{plan_version})\n"
+        "- Judge WHAT WAS DELIVERED against WHAT THE PLAN PROMISED —\n"
+        "  including its test plan and its honest known-not-done list.\n",
+    ]
+    if stack_recipe:
+        parts.append(
+            "## Isolated stack recipe (charter tooling.qa.stack_recipe)\n"
+            "Set up and verify through YOUR OWN stack — never through the "
+            "deliverer's artifacts:\n"
+            "```\n"
+            f"{stack_recipe.rstrip()}\n"
+            "```\n")
+    wl_rows = "\n".join(f"- `{g}`" for g in write_allowlist)
+    dnt_rows = "\n".join(f"- `{g}`" for g in do_not_touch)
+    parts.append(
+        "## Write discipline (engine-enforced per round, fail-closed)\n"
+        "You may write ONLY inside this allowlist (plus the report dir "
+        "below):\n"
+        f"{wl_rows}\n"
+        + (("These surfaces are FORBIDDEN (charter do_not_touch — functional "
+            "code):\n" + dnt_rows + "\n") if dnt_rows else "")
+        + f"Report dir (engine-injected, always writable): `{report_dir}`\n"
+        "- NEVER modify functional code — report defects, do not fix them.\n"
+        "- NEVER commit — the engine treats any commit ahead of the round\n"
+        "  baseline as a violation; leave your writes uncommitted.\n"
+        "- Every write outside the allowlist QUARANTINES your whole verdict\n"
+        "  behind a human gate (the engine diffs the round mechanically).\n")
+    parts.append(severity_rubric_block())
+    parts.append(finding_id_stability_block())
+    parts.append(
+        "## Verification discipline\n"
+        "- Report ONLY defects you ACTUALLY verified in this session, each\n"
+        "  with a real repro: the commands you ran + the real output tail.\n"
+        "- Chase your suspicions; anything you ruled out goes into\n"
+        "  `investigated_false_positives` — an empty section is a claim.\n"
+        "- MUTATION-VERIFY every test you author: prove it fails when the\n"
+        "  defect is present (or when you re-introduce it) before you cite\n"
+        "  it as evidence.\n"
+        "- Failures attributable to the ENVIRONMENT are reported separately\n"
+        "  and never counted as blocking.\n")
+    if deliberately_not_delivered:
+        rows = "\n".join(f"- {x}" for x in deliberately_not_delivered)
+        parts.append(
+            "## Deliberately NOT delivered (signed non-goals — not defects)\n"
+            f"{rows}\n")
+    if env_fixtures:
+        rows = "\n".join(f"- {e.get('id')}: {e.get('note')}"
+                         for e in env_fixtures)
+        parts.append(
+            "## Environment fixtures / known pitfalls (carried between "
+            "rounds)\n"
+            f"{rows}\n")
+    if reverify_round_context:
+        parts.append(reverify_round_context.rstrip() + "\n")
+    parts.append(_qa_output_contract_block())
+    return "\n".join(p for p in parts if p)
+
+
+def _triage_output_contract_block() -> str:
+    return (
+        "## Output contract (schemas/flow/flow-triage-verdict.schema.json)\n"
+        "Return EXACTLY ONE JSON object, nothing else:\n"
+        "```json\n"
+        "{\n"
+        '  "schema": "flow-triage-verdict@1",\n'
+        '  "round": <the QA round being triaged>,\n'
+        '  "dispositions": [\n'
+        '    {"finding_id": "<QA finding id>",\n'
+        '     "disposition": "accepted" | "rejected",\n'
+        '     "rationale": "<REQUIRED for rejected — recorded permanently>"}\n'
+        "  ],\n"
+        '  "commit_ref": "<the fix commit sha>" | null,\n'
+        '  "summary": "<what you fixed / why you rejected>"\n'
+        "}\n"
+        "```\n"
+        "- `commit_ref` is null ONLY when EVERY disposition is rejected\n"
+        "  (nothing to fix); with ≥ 1 accepted the engine verifies the commit\n"
+        "  exists and is NEW since the round baseline.\n"
+    )
+
+
+def project_triage_prompt(*, flow_id: str, mission: dict, plan_doc: dict,
+                          qa_round: int, qa_verdict_json: str,
+                          round_history_md: str = "",
+                          open_blocking_ids: Sequence[str] = (),
+                          locked_decisions: Sequence[str] = (),
+                          do_not_touch: Sequence[str] = (),
+                          deliberately_not_delivered: Sequence[str] = (),
+                          eval_cmd: str = "",
+                          granted_skills: Sequence[str] = (),
+                          eval_retry_context: str = "") -> str:
+    """The flow_deliver TRIAGE-mode spawn projection (Cluster D; PLAN §4.2
+    triage_fix_pending). One session: triage every open blocking finding +
+    fix the accepted ones + commit. Standalone projection (not a
+    ``qa_round_context`` overlay on the deliver prompt) because the triage
+    spawn's OUTPUT contract is the flow-triage-verdict schema, not the
+    deliver verdict."""
+    mission_id = str((mission or {}).get("id", ""))
+    mission_goal = str((mission or {}).get("goal", ""))
+    plan_path = str((plan_doc or {}).get("path", ""))
+    plan_sha = str((plan_doc or {}).get("sha256", ""))
+    plan_version = (plan_doc or {}).get("version", "?")
+    parts: list[str] = [
+        f"# Flow Deliver Agent — TRIAGE mode, flow `{flow_id}`, "
+        f"QA round {qa_round}\n",
+        ("You are the deliverer, and the ONLY triage author (F#5): in THIS "
+         "session, triage every open blocking QA finding — ACCEPT it and fix "
+         "it now, or REJECT it with a WRITTEN rationale (recorded "
+         "permanently in the round ledger; if QA re-raises a rejected "
+         "finding next round, the flow escalates to a human deadlock "
+         "arbitration).\n"),
+        "## Mission (charter fragment)\n"
+        f"- id: {mission_id}\n"
+        f"- goal: {mission_goal}\n",
+        "## The signed plan (your ONLY scope envelope)\n"
+        f"- read it from the repo: `{plan_path}`\n"
+        f"- verify before starting: sha256 `{plan_sha}` (v{plan_version})\n"
+        "- Never edit the plan document, anything under `docs/plans/` or\n"
+        "  `.orchestrator/flow/`, or anything QA wrote (reports/tests are\n"
+        "  QA's record — you answer them in dispositions, not by editing).\n",
+        "## The QA verdict you are triaging (verbatim)\n"
+        "```json\n"
+        f"{qa_verdict_json.rstrip()}\n"
+        "```\n",
+    ]
+    if round_history_md:
+        parts.append(round_history_md.rstrip() + "\n")
+    if open_blocking_ids:
+        rows = "\n".join(f"- {fid}" for fid in open_blocking_ids)
+        parts.append(
+            "## Open blocking findings — EVERY one of these needs a "
+            "disposition\n"
+            f"{rows}\n"
+            "A missing disposition, or one naming an unknown finding id, is "
+            "an engine gate failure.\n")
+    envelope: list[str] = ["## Scope envelope (engine-enforced)\n"]
+    if locked_decisions:
+        envelope.append("Locked decisions (never overturn silently):\n"
+                        + "\n".join(f"- {d}" for d in locked_decisions) + "\n")
+    if do_not_touch:
+        envelope.append("do_not_touch (the engine mechanically checks this "
+                        "round's delta AND the cumulative delta vs the "
+                        "signed plan):\n"
+                        + "\n".join(f"- `{g}`" for g in do_not_touch) + "\n")
+    if deliberately_not_delivered:
+        envelope.append("Deliberately NOT delivered (signed non-goals):\n"
+                        + "\n".join(f"- {x}"
+                                    for x in deliberately_not_delivered)
+                        + "\n")
+    if len(envelope) > 1:
+        parts.append("".join(envelope))
+    if eval_retry_context:
+        parts.append(
+            "## Previous eval-gate failure (this is the SINGLE bounded "
+            "retry)\n"
+            "The engine ran the deterministic eval gate after your previous "
+            "triage attempt and it FAILED. Fix the cause, then re-run the "
+            "gates yourself before returning — a second engine-side failure "
+            "halts to a human.\n"
+            "```\n"
+            f"{eval_retry_context.rstrip()}\n"
+            "```\n")
+    parts.append(
+        "## Commit discipline\n"
+        f"- Commit the accepted fixes as ONE commit: `fix(scope): 闭合 qa "
+        f"评审 R{qa_round} 的 N×P0+M×P1` (N/M = the accepted counts).\n"
+        "- The engine requires a CLEAN tree when you return — except QA's "
+        "own uncommitted allowlisted artifacts, which you leave AS-IS "
+        "(never edit, never delete). If EVERY disposition is rejected, "
+        "change NOTHING and return commit_ref null.\n"
+        "- Never rewrite history past the round baseline.\n"
+        + (f"- The ENGINE then re-runs the eval gate: `{eval_cmd}` "
+           f"(one bounded retry, then a human gate) before the next QA "
+           f"round.\n" if eval_cmd else ""))
+    if granted_skills:
+        rows = "\n".join(f"- `{s}`" for s in granted_skills)
+        parts.append(
+            "## Granted skills (plan-requested, human-signed via the charter "
+            "overlay)\n"
+            f"{rows}\n")
+    parts.append(_triage_output_contract_block())
+    return "\n".join(p for p in parts if p)
+
+
+def project_ship_summary(*, flow_id: str, mission: dict, plan_doc: dict,
+                         effective_signoff_digest: str,
+                         final_head: dict,
+                         qa_round_rows: Sequence[dict],
+                         eval_rows: Sequence[dict],
+                         environmental: Sequence[dict] = (),
+                         committed_paths: Sequence[str] = (),
+                         worktree_paths: Sequence[str] = (),
+                         list_cap: int = 50) -> str:
+    """RESULTS.md — the ship summary the human signs against (PLAN §4.2
+    ship_signoff_pending). PURE + DETERMINISTIC: no clock, no filesystem —
+    re-entry regenerates byte-identical content from unchanged state, so a
+    previously authored ship decision's ``results_sha`` stays bindable.
+
+    ``qa_round_rows``: dicts {round, phase, reported, fixed, rejected,
+    resolved, remaining}. ``eval_rows``: dicts {label, cmd, returncode,
+    timed_out, ok, evidence_dir}."""
+    mission_id = str((mission or {}).get("id", ""))
+    mission_goal = str((mission or {}).get("goal", ""))
+
+    def capped(rows: list[str]) -> list[str]:
+        if len(rows) <= list_cap:
+            return rows
+        return rows[:list_cap] + [f"- … (+{len(rows) - list_cap} more)"]
+
+    lines: list[str] = [
+        f"# RESULTS — flow `{flow_id}`",
+        "",
+        f"- mission: {mission_id} — {mission_goal}",
+        f"- signed plan: `{(plan_doc or {}).get('path')}` "
+        f"(sha256 `{(plan_doc or {}).get('sha256')}`, "
+        f"v{(plan_doc or {}).get('version')})",
+        f"- effective signoff digest (delta-chain head): "
+        f"`{effective_signoff_digest}`",
+        f"- final head: `{(final_head or {}).get('oid')}` on "
+        f"`{(final_head or {}).get('ref')}`",
+        "",
+        "## Regression matrix (engine-run eval gates)",
+        "",
+        "| gate | cmd | exit | ok |",
+        "|---|---|---|---|",
+    ]
+    for row in eval_rows:
+        rc = ("timeout" if row.get("timed_out") else row.get("returncode"))
+        ok = "PASS" if row.get("ok") else "FAIL"
+        lines.append(f"| {row.get('label')} | `{row.get('cmd')}` | {rc} "
+                     f"| {ok} |")
+    if not eval_rows:
+        lines.append("| (none) | — | — | — |")
+    lines += [
+        "",
+        "## Round arithmetic (engine round-ledger — authoritative)",
+        "",
+        "| 轮次 | 范围 | 报出 | 处置 | 剩余 |",
+        "|---|---|---|---|---|",
+    ]
+    tot_reported = tot_disposed = 0
+    final_remaining = 0
+    for row in qa_round_rows:
+        disposed = (f"fixed {row.get('fixed', 0)} / rejected "
+                    f"{row.get('rejected', 0)} / resolved "
+                    f"{row.get('resolved', 0)}")
+        lines.append(
+            f"| R{row.get('round')} | {row.get('phase')} "
+            f"| {row.get('reported')} | {disposed} "
+            f"| {row.get('remaining')} |")
+        tot_reported += int(row.get("reported", 0))
+        tot_disposed += (int(row.get("fixed", 0)) + int(row.get("rejected", 0))
+                         + int(row.get("resolved", 0)))
+        final_remaining = int(row.get("remaining", 0))
+    if not qa_round_rows:
+        lines.append("| (none) | — | — | — | — |")
+    lines.append(f"| **合计** | qa | {tot_reported} | {tot_disposed} "
+                 f"| {final_remaining} |")
+    lines += ["", "## Environmental failures (QA-declared, never blocking)",
+              ""]
+    if environmental:
+        lines += capped([f"- {e.get('id')}: {e.get('note')}"
+                         for e in environmental])
+    else:
+        lines.append("- (none declared)")
+    lines += ["", "## Deliver diff summary (cumulative vs the signed plan "
+                  "baseline)", ""]
+    lines.append(f"Committed paths ({len(committed_paths)}):")
+    lines += capped([f"- `{p}`" for p in committed_paths] or ["- (none)"])
+    lines.append("")
+    lines.append(f"Uncommitted worktree paths ({len(worktree_paths)}) — "
+                 f"QA reports / engine sidecars stay uncommitted by design:")
+    lines += capped([f"- `{p}`" for p in worktree_paths] or ["- (none)"])
+    lines.append("")
+    return "\n".join(lines)
+
+
 __all__ = [
     "MAX_PLAN_REQUESTED_SKILLS",
     "PLAN_SECTIONS",
@@ -433,4 +784,7 @@ __all__ = [
     "project_plan_prompt",
     "project_plan_review_prompt",
     "project_deliver_prompt",
+    "project_qa_prompt",
+    "project_triage_prompt",
+    "project_ship_summary",
 ]
