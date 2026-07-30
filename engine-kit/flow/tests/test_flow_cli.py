@@ -39,6 +39,7 @@ from flow.engine import (  # noqa: E402
 from flow.state import STATE_PLAN_PENDING  # noqa: E402
 from _flow_test_support import (  # noqa: E402
     FakeClock,
+    acting_qa,
     committing_deliver,
     committing_triage,
     disposition,
@@ -440,6 +441,123 @@ class OfflineMilestoneTests(CliTestBase):
                          "deliver_complete", "qa_round", "triage_round",
                          "flow_ship_signoff_gate", "decision_validated",
                          "flow_shipped", "decision_consumed"):
+            self.assertIn(expected, types)
+
+    FLOW2 = "cli-ship-2"
+
+    def test_full_offline_milestone_with_violation_and_escalation(self):
+        """Cluster G3+E dry-run coverage completion: the SAME offline
+        milestone shape, but the road to ship passes through ONE violation
+        path (QA writes a do_not_touch file ⇒ qa_allowlist_violation
+        quarantine ⇒ human revert_and_resume) and ONE escalation path (triage
+        rejects, QA re-raises ⇒ contested ⇒ qa_triage_deadlock ⇒ human
+        arbitrates fix_required) — plus both human gates. Everything offline,
+        canned adapters; the ship signature goes through the REAL CLI."""
+        with open(os.path.join(self.repo, ".gitignore"), "w",
+                  encoding="utf-8") as fh:
+            fh.write(".orchestrator/\n")
+        git(self.repo, "add", ".gitignore")
+        git(self.repo, "commit", "-q", "-m", "chore: ignore the run home")
+
+        def mutate(c):
+            c["tooling"]["eval"]["cmd"] = 'cd "$EVAL_REPO_DIR" && true'
+            c["budget"]["max_wall_clock_minutes"] = 10 ** 6
+        ch_path = self.charter_file(mutate)
+        with open(ch_path, "r", encoding="utf-8") as fh:
+            charter = yaml.safe_load(fh)
+
+        p0 = qa_finding("F1", "P0", evidence=("feature.txt:1",))
+        canned = {
+            ("plan", 0): plan_verdict(1),
+            ("plan_review", 0): review_verdict(1, []),
+            ("deliver", 0): committing_deliver(
+                self.repo, {"feature.txt": "delivered\n"}),
+            # VIOLATION: QA reports the P0 but also tampers with src/** (the
+            # charter do_not_touch) — the whole verdict is quarantined.
+            ("qa", 0): acting_qa(
+                self.repo, qa_verdict(1, [p0]),
+                files={"src/app.py": "print('tampered')\n"}),
+            # After the human revert, round 1 re-runs CLEANLY with the P0.
+            ("qa", 1): qa_verdict(1, [p0]),
+            # ESCALATION: triage REJECTS F1 …
+            ("triage", 0): committing_triage(
+                self.repo, 1,
+                [disposition("F1", "rejected",
+                             rationale="works as designed per PLAN §3")]),
+            # … QA round 2 re-raises it (⇒ contested ⇒ deadlock) …
+            ("qa", 2): qa_verdict(2, [p0]),
+            # … the human arbitrates fix_required; triage round fixes it.
+            ("triage", 1): committing_triage(
+                self.repo, 2, [disposition("F1")],
+                files={"feature_fix.txt": "fixed after arbitration\n"}),
+            ("qa", 3): qa_verdict(3, []),
+        }
+        adapters = {role: MockAdapter(dict(canned), harness="mock")
+                    for role in ("plan", "plan_review", "deliver", "qa")}
+        eng = FlowEngine(charter, self.repo, adapters=adapters,
+                         flow_id=self.FLOW2, clock=FakeClock(),
+                         requirement_path=self.requirement)
+        plan_loop.wire(eng)
+        flow_deliver.wire(eng)
+        flow_qa.wire(eng)
+
+        # Gate 0 + gate 1 (human): mission_start → plan → plan signoff.
+        self.assertEqual(eng.run(), EXIT_PAUSED)
+        self.assertEqual(eng.state.halt["checkpoint_id"], "mission_start")
+        dp = os.path.join(self.tmp, "d2-proceed.json")
+        write_decision(dp, self.FLOW2, eng.state.halt, "proceed")
+        eng.ingest_decision(dp)
+        self.assertEqual(eng.run(resume=True), EXIT_PAUSED)
+        self.assertEqual(eng.state.halt["checkpoint_id"], "plan_signoff")
+        signoff.sign_plan(eng, signer="human")
+
+        # VIOLATION path: deliver → QA violates → quarantine (rc10).
+        self.assertEqual(eng.run(resume=True), EXIT_PAUSED)
+        self.assertEqual(eng.state.halt["checkpoint_id"],
+                         "qa_allowlist_violation")
+        self.assertIn("quarantined_verdict", eng.state.qa_loop)
+        dp = os.path.join(self.tmp, "d2-revert.json")
+        write_decision(dp, self.FLOW2, eng.state.halt, "revert_and_resume",
+                       action_fields={"target_fingerprint":
+                                      eng.state.qa_round_baseline.to_dict()})
+        eng.ingest_decision(dp)
+        with open(os.path.join(self.repo, "src", "app.py"),
+                  encoding="utf-8") as fh:
+            self.assertEqual(fh.read(), "print('v1')\n")  # really reverted
+
+        # ESCALATION path: clean round 1 (P0) → reject → re-raise → deadlock.
+        self.assertEqual(eng.run(resume=True), EXIT_PAUSED)
+        self.assertEqual(eng.state.halt["checkpoint_id"],
+                         "qa_triage_deadlock")
+        dp = os.path.join(self.tmp, "d2-arb.json")
+        write_decision(dp, self.FLOW2, eng.state.halt, "arbitrate",
+                       action_fields={"resolutions": [
+                           {"finding_id": "F1",
+                            "resolution": "fix_required",
+                            "rationale": "the defect is real; fix it"}]})
+        eng.ingest_decision(dp)
+
+        # Fix round → clean round 3 → gate 2 (human) through the REAL CLI.
+        self.assertEqual(eng.run(resume=True), EXIT_PAUSED)
+        self.assertEqual(eng.state.halt["checkpoint_id"],
+                         "flow_ship_signoff")
+        rc, out = _main(["--charter", ch_path, "--repo-dir", self.repo,
+                         "--flow-id", self.FLOW2, "--sign-ship",
+                         "--signer", "human"])
+        self.assertEqual(rc, EXIT_DONE)
+        self.assertIn("DONE — shipped.", out)
+
+        st = self.state_json(self.FLOW2)
+        self.assertEqual(st["state"], "done")
+        self.assertEqual(st["qa_round"], 3)
+        # The whole story is on the hash-chained audit spine.
+        ledger = os.path.join(self.run_dir(self.FLOW2), "audit",
+                              f"flow-{self.FLOW2}.jsonl")
+        self.assertTrue(audit_log.verify_chain(ledger).ok)
+        types = [e["type"] for e in audit_log.read_events(ledger)]
+        for expected in ("qa_allowlist_violation", "revert_executed",
+                         "qa_triage_deadlock", "plan_signed",
+                         "flow_shipped"):
             self.assertIn(expected, types)
 
 
