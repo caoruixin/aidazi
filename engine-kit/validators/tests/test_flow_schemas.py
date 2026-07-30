@@ -106,12 +106,98 @@ class FlowStateTests(unittest.TestCase):
         del s["in_flight_op"]["pre_spawn_fingerprint"]["symbolic_ref"]
         self.assertTrue(_errors("flow-state.schema.json", s))
 
+    def _journal_decision(self):
+        """A well-formed embedded checkpoint decision for journal entries."""
+        return {"schema": "flow-checkpoint-decision@1", "flow_id": "flow-001",
+                "checkpoint_id": "flow_ship_signoff", "checkpoint_digest": SHA,
+                "decision_digest": SHA, "action": {"kind": "no_ship",
+                                                   "rationale": "r"},
+                "signer": "human", "signed_at": "t"}
+
+    def _journal_entry(self, **over):
+        entry = {"decision_digest": SHA, "checkpoint_id": "flow_ship_signoff",
+                 "checkpoint_digest": SHA, "phase": "validated",
+                 "decision": self._journal_decision()}
+        entry.update(over)
+        return entry
+
     def test_decision_journal_phase_enum(self):
         s = self._state()
-        s["decision_journal"] = [{
-            "decision_digest": SHA, "checkpoint_id": "flow_ship_signoff",
-            "checkpoint_digest": SHA, "phase": "half-applied", "decision": {}}]
+        s["decision_journal"] = [self._journal_entry(phase="half-applied")]
         self.assertTrue(_errors("flow-state.schema.json", s))
+
+    def test_well_formed_journal_entry_valid(self):
+        s = self._state()
+        s["decision_journal"] = [self._journal_entry()]
+        self.assertEqual(_errors("flow-state.schema.json", s), [])
+
+    # ---- Codex G1-R1 P0-3: corrupt journals are schema-rejected ------------
+    def test_empty_decision_in_journal_rejected(self):
+        s = self._state()
+        s["decision_journal"] = [self._journal_entry(decision={})]
+        self.assertTrue(_errors("flow-state.schema.json", s),
+                        "a validated journal entry with decision:{} is corrupt")
+
+    def test_journal_decision_missing_action_kind_rejected(self):
+        s = self._state()
+        d = self._journal_decision()
+        d["action"] = {}
+        s["decision_journal"] = [self._journal_entry(decision=d)]
+        self.assertTrue(_errors("flow-state.schema.json", s))
+
+    def test_journal_decision_unknown_action_kind_rejected(self):
+        s = self._state()
+        d = self._journal_decision()
+        d["action"] = {"kind": "made_up"}
+        s["decision_journal"] = [self._journal_entry(decision=d)]
+        self.assertTrue(_errors("flow-state.schema.json", s))
+
+    def _effect(self, **over):
+        e = {"idempotency_key": "k1", "action_kind": "revert",
+             "payload": {}, "pre_fingerprint": _fingerprint(),
+             "status": "intent", "post_fingerprint": None}
+        e.update(over)
+        return e
+
+    def test_done_effect_without_post_fingerprint_rejected(self):
+        s = self._state()
+        eff = self._effect(status="done")
+        del eff["post_fingerprint"]
+        s["decision_journal"] = [self._journal_entry(effect_journal=[eff])]
+        self.assertTrue(_errors("flow-state.schema.json", s),
+                        "a done effect must carry its verified post fingerprint")
+
+    def test_done_effect_with_null_post_fingerprint_rejected(self):
+        s = self._state()
+        eff = self._effect(status="done", post_fingerprint=None)
+        s["decision_journal"] = [self._journal_entry(effect_journal=[eff])]
+        self.assertTrue(_errors("flow-state.schema.json", s))
+
+    def test_intent_effect_null_post_fingerprint_ok_and_done_complete_ok(self):
+        s = self._state()
+        s["decision_journal"] = [self._journal_entry(effect_journal=[
+            self._effect(),
+            self._effect(idempotency_key="k2", status="done",
+                         post_fingerprint=_fingerprint())])]
+        self.assertEqual(_errors("flow-state.schema.json", s), [])
+
+    def test_embedded_decision_shape_in_lockstep_with_canonical(self):
+        # DRIFT GUARD (P0-3): the flow-state $defs.checkpoint_decision embed must
+        # mirror the canonical flow-checkpoint-decision top-level shape exactly
+        # (required set, property keys, checkpoint-id enum, action-kind enum).
+        embed = _load("flow-state.schema.json")["$defs"]["checkpoint_decision"]
+        canon = _load("flow-checkpoint-decision.schema.json")
+        self.assertEqual(sorted(embed["required"]), sorted(canon["required"]))
+        self.assertEqual(sorted(embed["properties"]), sorted(canon["properties"]))
+        self.assertEqual(embed["properties"]["checkpoint_id"]["enum"],
+                         canon["properties"]["checkpoint_id"]["enum"])
+        canon_kinds = set()
+        for ref in canon["properties"]["action"]["oneOf"]:
+            variant = canon["$defs"][ref["$ref"].rsplit("/", 1)[1]]
+            canon_kinds.add(variant["properties"]["kind"]["const"])
+        self.assertEqual(
+            set(embed["properties"]["action"]["properties"]["kind"]["enum"]),
+            canon_kinds)
 
 
 class PlanVerdictTests(unittest.TestCase):
@@ -194,6 +280,30 @@ class DeliverVerdictTests(unittest.TestCase):
         v = self._verdict()
         del v["known_not_done"]
         self.assertTrue(_errors("flow-deliver-verdict.schema.json", v))
+
+    # ---- Codex G1-R1 P1-2: e2e_smoke is a root-required, well-shaped field --
+    def test_e2e_smoke_omission_rejected(self):
+        v = self._verdict()
+        del v["e2e_smoke"]
+        self.assertTrue(_errors("flow-deliver-verdict.schema.json", v),
+                        "omitting e2e_smoke silently waives the smoke mandate")
+
+    def test_e2e_smoke_invalid_result_rejected(self):
+        v = self._verdict()
+        v["e2e_smoke"]["result"] = "maybe"
+        self.assertTrue(_errors("flow-deliver-verdict.schema.json", v))
+
+    def test_e2e_smoke_performed_without_result_rejected(self):
+        v = self._verdict()
+        del v["e2e_smoke"]["result"]
+        self.assertTrue(_errors("flow-deliver-verdict.schema.json", v),
+                        "a performed smoke must report pass/fail")
+
+    def test_e2e_smoke_not_performed_needs_no_result(self):
+        v = self._verdict()
+        v["e2e_smoke"] = {"performed": False,
+                          "description": "no runnable UI in this delivery"}
+        self.assertEqual(_errors("flow-deliver-verdict.schema.json", v), [])
 
 
 class QaVerdictTests(unittest.TestCase):
@@ -307,6 +417,62 @@ class PlanSignoffTests(unittest.TestCase):
         self.assertEqual(_errors("flow-plan-signoff.schema.json", s), [])
         del s["deltas"][0]["prev_digest"]
         self.assertTrue(_errors("flow-plan-signoff.schema.json", s))
+
+    # ---- Codex G1-R1 P1-1: per-kind discriminated delta authority payloads --
+    def _delta(self, kind, content):
+        return {"prev_digest": SHA, "digest": SHA, "kind": kind,
+                "content": content, "signer": "human", "signed_at": "t"}
+
+    def _with_delta(self, kind, content):
+        s = self._signoff()
+        s["deltas"] = [self._delta(kind, content)]
+        return s
+
+    def test_allowlist_extension_requires_full_effective_allowlist(self):
+        # Empty / addition-only-shaped content is rejected: the delta must carry
+        # the COMPLETE post-change authority (it enters the freshness basis).
+        self.assertTrue(_errors("flow-plan-signoff.schema.json",
+                                self._with_delta("allowlist_extension", {})))
+        self.assertTrue(_errors(
+            "flow-plan-signoff.schema.json",
+            self._with_delta("allowlist_extension", {"write_allowlist": []})))
+        self.assertEqual(_errors(
+            "flow-plan-signoff.schema.json",
+            self._with_delta("allowlist_extension",
+                             {"write_allowlist": ["e2e/**", "docs/qa/**"]})), [])
+
+    def test_wrong_kind_content_rejected(self):
+        # allowlist_extension carrying only a scope payload (and vice versa).
+        self.assertTrue(_errors(
+            "flow-plan-signoff.schema.json",
+            self._with_delta("allowlist_extension",
+                             {"do_not_touch": ["src/**"]})))
+        self.assertTrue(_errors(
+            "flow-plan-signoff.schema.json",
+            self._with_delta("scope_amendment",
+                             {"write_allowlist": ["e2e/**"]})))
+
+    def test_scope_amendment_requires_full_do_not_touch(self):
+        self.assertTrue(_errors("flow-plan-signoff.schema.json",
+                                self._with_delta("scope_amendment", {})))
+        self.assertEqual(_errors(
+            "flow-plan-signoff.schema.json",
+            self._with_delta("scope_amendment", {"do_not_touch": []})), [])
+
+    def test_skill_grant_requires_full_per_role_hash_map(self):
+        self.assertTrue(_errors("flow-plan-signoff.schema.json",
+                                self._with_delta("skill_grant", {})))
+        self.assertTrue(_errors(
+            "flow-plan-signoff.schema.json",
+            self._with_delta("skill_grant",
+                             {"effective_skill_hash_by_role": {
+                                 "flow_deliver": SHA}})))  # missing flow_qa
+        self.assertEqual(_errors(
+            "flow-plan-signoff.schema.json",
+            self._with_delta("skill_grant",
+                             {"effective_skill_hash_by_role": {
+                                 "flow_plan": SHA, "flow_deliver": SHA,
+                                 "flow_qa": SHA}})), [])
 
 
 class CheckpointDecisionTests(unittest.TestCase):

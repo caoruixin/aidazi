@@ -145,6 +145,27 @@ class LegacyUnchangedGoldenTests(unittest.TestCase):
         self.assertIs(cv.CHECKPOINTS_BY_MODE[cv.MODE_DELIVERY],
                       cv.MANDATORY_CHECKPOINTS)
 
+    def test_frozen_6d6e979_oracle_reports_byte_identical(self):
+        # Codex G1-R1 P0-4: the DURABLE legacy oracle. fixtures/legacy_golden/
+        # holds the FULL rendered validation report of the charter_validator AT
+        # COMMIT 6d6e979 (the pre-G1 tree, captured via `git archive 6d6e979` +
+        # running that tree's CLI over its own fixture corpus — 19 charters).
+        # The CURRENT validator must reproduce every report BYTE-FOR-BYTE
+        # (render() + the CLI's trailing newline). Regenerating these fixtures
+        # from a NEWER tree would defeat the oracle — never do it.
+        golden_dir = os.path.join(FIXTURES, "legacy_golden")
+        reports = sorted(n for n in os.listdir(golden_dir)
+                         if n.endswith(".report.txt"))
+        self.assertEqual(len(reports), 19)  # the frozen 19-charter corpus
+        for name in reports:
+            fixture = name[:-len(".report.txt")]
+            with open(os.path.join(golden_dir, name), encoding="utf-8") as fh:
+                expected = fh.read()
+            got = cv.validate_file(_fixture(fixture)).render() + "\n"
+            self.assertEqual(
+                got, expected,
+                f"legacy report for {fixture} drifted from the 6d6e979 oracle")
+
     def test_delivery_role_metadata_matches_pre_flow_constants(self):
         # The registry-derived delivery sets ARE the pre-flow literals.
         self.assertEqual(cv._VERDICT_ROLES,
@@ -167,9 +188,9 @@ class DiscriminatorFourStateTests(unittest.TestCase):
         charter["orchestration_mode"] = "delivery"
         explicit = cv.validate_charter(charter)
         self.assertTrue(explicit.ok)
-        self.assertEqual(
-            [i.rule for i in base.errors + base.warnings],
-            [i.rule for i in explicit.errors + explicit.warnings])
+        # Codex G1-R1 P2-b: pin FULL render equality (messages + paths), not
+        # just the rule-id streams — explicit delivery is byte-identical.
+        self.assertEqual(base.render(), explicit.render())
 
     def test_explicit_flow_passes(self):
         report = cv.validate_charter(_flow_charter())
@@ -319,6 +340,95 @@ class AllowlistShapeTests(unittest.TestCase):
         report = self._validate(
             allowlist=["e2e/**", "playwright.config.*", "docs/qa-reports/**"])
         self.assertNotIn("qa_write_allowlist", report.rules_fired)
+
+    # ---- Codex G1-R1 P0-1: DECLARED-surface semantic intersection ----------
+    def test_allowlist_over_declared_do_not_touch_tree_rejected(self):
+        # ["src/**"] with src DECLARED protected (do_not_touch) — the P0 case.
+        report = self._validate(allowlist=["src/**", "e2e/**"],
+                                do_not_touch=["src/**"])
+        self.assertFalse(report.ok)
+        self.assertIn("qa_write_allowlist", report.rules_fired)
+
+    def test_textually_different_but_overlapping_globs_rejected(self):
+        # src/app/** ⊂ src/** — string equality would miss it; the witness-based
+        # containment intersection must not.
+        report = self._validate(allowlist=["src/app/**"],
+                                do_not_touch=["src/**"])
+        self.assertFalse(report.ok)
+        errs = [i for i in report.errors if i.rule == "qa_write_allowlist"]
+        self.assertTrue(any("src/app/**" in i.message for i in errs))
+        # ... and the reverse direction (allowlist broader than the protected).
+        report2 = self._validate(allowlist=["src/**"],
+                                 do_not_touch=["src/app/**"])
+        self.assertIn("qa_write_allowlist", report2.rules_fired)
+
+    def test_allowlist_intersecting_quickfix_baseline_surface_rejected(self):
+        # schemas/** hits the quickfix policy's **/schemas/** contract surface.
+        report = self._validate(allowlist=["schemas/**"])
+        self.assertFalse(report.ok)
+        errs = [i for i in report.errors if i.rule == "qa_write_allowlist"]
+        self.assertTrue(any("contract_schemas" in i.message for i in errs))
+
+    def test_allowlist_intersecting_flow_artifact_surfaces_rejected(self):
+        for glob in ("docs/plans/**", ".orchestrator/flow/state/**"):
+            report = self._validate(allowlist=[glob])
+            self.assertIn("qa_write_allowlist", report.rules_fired,
+                          f"{glob!r} must hit a flow artifact surface")
+
+    def test_unsafe_glob_grammar_rejected(self):
+        # Outside the quickfix safe subset ⇒ unenforceable ⇒ fail-closed ERROR.
+        report = self._validate(allowlist=["src/{a,b}/**"])
+        self.assertFalse(report.ok)
+        self.assertIn("qa_write_allowlist", report.rules_fired)
+
+    def test_disjoint_test_dir_allowlist_accepted(self):
+        # The template's own allowlist shape stays valid against the full
+        # declared baseline (quickfix policy + flow surfaces + do_not_touch).
+        report = self._validate(
+            allowlist=["e2e/**", "playwright.config.*", "scripts/verify/**",
+                       "docs/qa-reports/**"],
+            do_not_touch=["src/**"])
+        self.assertNotIn("qa_write_allowlist", report.rules_fired)
+        self.assertTrue(report.ok, report.render())
+
+
+class FlowReadOnlyRoleTests(unittest.TestCase):
+    """Codex G1-R1 P0-2: plan/plan_review sandbox pinned read_only — schema
+    const AND validator ERROR backstop."""
+
+    def test_workspace_write_rejected_both_layers(self):
+        for role in ("plan", "plan_review"):
+            charter = _flow_charter()
+            charter["tooling"][role]["sandbox"] = "workspace_write"
+            report = cv.validate_charter(charter)
+            self.assertFalse(report.ok)
+            self.assertIn("flow_read_only_role", report.rules_fired,
+                          f"{role}: semantic backstop must fire")
+            self.assertIn("structural", report.rules_fired,
+                          f"{role}: schema const must fire")
+
+    def test_semantic_backstop_fires_without_schema_layer(self):
+        charter = _flow_charter()
+        charter["tooling"]["plan_review"]["sandbox"] = "workspace_write"
+        report = cv.Report()
+        cv.validate_semantics(charter, report)
+        self.assertIn("flow_read_only_role", report.rules_fired)
+
+    def test_explicit_read_only_passes(self):
+        charter = _flow_charter()
+        charter["tooling"]["plan"]["sandbox"] = "read_only"
+        charter["tooling"]["plan_review"]["sandbox"] = "read_only"
+        report = cv.validate_charter(charter)
+        self.assertNotIn("flow_read_only_role", report.rules_fired)
+        self.assertTrue(report.ok, report.render())
+
+    def test_writer_roles_keep_workspace_write(self):
+        charter = _flow_charter()
+        charter["tooling"]["deliver"]["sandbox"] = "workspace_write"
+        charter["tooling"]["qa"]["sandbox"] = "workspace_write"
+        report = cv.validate_charter(charter)
+        self.assertNotIn("flow_read_only_role", report.rules_fired)
+        self.assertTrue(report.ok, report.render())
 
 
 class FlowCheckpointTupleTests(unittest.TestCase):

@@ -1,0 +1,2 @@
+[WARN ] connector_catalog_absent: role 'acceptance' grants connectors but connectors/registry.yaml is absent; catalog cross-reference skipped (binding-level checks still applied; default-deny unaffected) @ tooling.acceptance.connectors
+0 error(s), 1 warning(s).

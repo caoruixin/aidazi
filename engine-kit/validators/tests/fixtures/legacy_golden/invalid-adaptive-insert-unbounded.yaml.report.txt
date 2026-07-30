@@ -1,0 +1,2 @@
+[ERROR] adaptive_insert_bound: autonomy.auto_pass_rules.adaptive_insert.enabled is true but max_inserted_subsprints is absent; the bound MUST be present so the orchestrator can refuse to insert past it (delivery-loop §4.2.2) @ autonomy.auto_pass_rules.adaptive_insert.max_inserted_subsprints
+1 error(s), 0 warning(s).

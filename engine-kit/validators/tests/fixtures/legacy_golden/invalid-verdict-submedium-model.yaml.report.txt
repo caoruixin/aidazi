@@ -1,0 +1,3 @@
+[ERROR] structured_output_floor: verdict-emitting role 'review' requires structured_output_tier >= medium but model 'deepseek-weak' is 'low'; the engine never lowers the verdict-schema bar for a weaker model (role-configuration-contract.md §4, model-agnostic verdict invariant) @ tooling.review.capability_ref
+[WARN ] connector_catalog_absent: role 'acceptance' grants connectors but connectors/registry.yaml is absent; catalog cross-reference skipped (binding-level checks still applied; default-deny unaffected) @ tooling.acceptance.connectors
+1 error(s), 1 warning(s).

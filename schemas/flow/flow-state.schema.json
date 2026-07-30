@@ -109,7 +109,7 @@
       "type": "object",
       "required": ["idempotency_key", "action_kind", "payload", "pre_fingerprint", "status"],
       "additionalProperties": false,
-      "description": "R3 P0-4: one EXTERNAL effect (git/filesystem/audit) of an applied decision or engine commit. Order: record intent → execute → verify post fingerprint → commit the state transition. Resume reconciles by idempotency_key + fingerprints: not-done → redo, done → skip, half-done → inflight_recovery.",
+      "description": "R3 P0-4: one EXTERNAL effect (git/filesystem/audit) of an applied decision or engine commit. Order: record intent → execute → verify post fingerprint → commit the state transition. DISCRIMINATED by status (Codex G1-R1 P0-3): 'intent' may carry post_fingerprint: null (not yet executed); 'done' REQUIRES a full post fingerprint (a done effect without its verified post state is a corrupt journal — schema-rejected, never reconciled around). Resume reconciles by idempotency_key + fingerprints: not-done → redo, done → skip, half-done → inflight_recovery.",
       "properties": {
         "idempotency_key": {"type": "string", "minLength": 1},
         "action_kind": {"type": "string", "minLength": 1},
@@ -117,6 +117,11 @@
         "pre_fingerprint": {"$ref": "#/$defs/workspace_fingerprint"},
         "post_fingerprint": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/workspace_fingerprint"}]},
         "status": {"type": "string", "enum": ["intent", "done"]}
+      },
+      "if": {"properties": {"status": {"const": "done"}}, "required": ["status"]},
+      "then": {
+        "required": ["post_fingerprint"],
+        "properties": {"post_fingerprint": {"$ref": "#/$defs/workspace_fingerprint"}}
       }
     },
     "decision_journal_entry": {
@@ -129,11 +134,53 @@
         "checkpoint_id": {"type": "string", "minLength": 1},
         "checkpoint_digest": {"$ref": "#/$defs/sha256"},
         "phase": {"type": "string", "enum": ["validated", "applied", "consumed"]},
-        "decision": {"type": "object", "description": "The full flow-checkpoint-decision content (schemas/flow/flow-checkpoint-decision.schema.json)."},
+        "decision": {"$ref": "#/$defs/checkpoint_decision"},
         "effect_journal": {
           "type": "array",
           "items": {"$ref": "#/$defs/effect_journal_entry"}
         }
+      }
+    },
+    "checkpoint_decision": {
+      "type": "object",
+      "required": ["schema", "flow_id", "checkpoint_id", "checkpoint_digest", "decision_digest", "action", "signer", "signed_at"],
+      "additionalProperties": false,
+      "description": "EMBEDDED mirror of the flow-checkpoint-decision TOP-LEVEL shape (Codex G1-R1 P0-3: a journal entry with decision:{} is a corrupt journal, schema-rejected). The canonical schemas/flow/flow-checkpoint-decision.schema.json remains the ingestion authority — its discriminated PER-KIND action payloads are validated there at the 'validated' phase; this embed pins the full identity/binding surface (all required fields, digest patterns, the closed checkpoint-id + action-kind enums) so a journal can never persist a shapeless decision. A drift-guard test asserts this embed's enums/required/properties equal the canonical schema's.",
+      "properties": {
+        "schema": {"const": "flow-checkpoint-decision@1"},
+        "flow_id": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"},
+        "checkpoint_id": {
+          "type": "string",
+          "enum": [
+            "mission_start",
+            "plan_review_nonconvergence",
+            "plan_signoff",
+            "scope_deviation",
+            "forbidden_list_redline",
+            "deliver_gate_hard_fail",
+            "qa_triage_deadlock",
+            "qa_round_cap_exceeded",
+            "flow_ship_signoff",
+            "inflight_recovery",
+            "qa_allowlist_violation"
+          ]
+        },
+        "checkpoint_digest": {"$ref": "#/$defs/sha256"},
+        "decision_digest": {"$ref": "#/$defs/sha256"},
+        "action": {
+          "type": "object",
+          "required": ["kind"],
+          "additionalProperties": true,
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": ["proceed", "abort", "rearm", "re_scope", "retry", "respawn", "revert_and_resume", "extend_allowlist", "extend_scope", "grant_rounds", "arbitrate", "ship", "no_ship"]
+            }
+          }
+        },
+        "signer": {"type": "string", "minLength": 1},
+        "signed_at": {"type": "string", "minLength": 1},
+        "note": {"type": "string"}
       }
     }
   }

@@ -1,0 +1,3 @@
+[ERROR] dev_needs_coding_agent: Dev needs a coding-agent harness (claude_code/codex/kimi/cursor/aider) that can edit files; effective harness 'headless' cannot (role-configuration-contract.md §4) @ tooling.dev.harness
+[WARN ] connector_catalog_absent: role 'acceptance' grants connectors but connectors/registry.yaml is absent; catalog cross-reference skipped (binding-level checks still applied; default-deny unaffected) @ tooling.acceptance.connectors
+1 error(s), 1 warning(s).

@@ -1815,6 +1815,69 @@ _FLOW_REQUIRED_TOOLING_KEYS: tuple[str, ...] = (
 _ALLOWLIST_FORBIDDEN_GLOBS: frozenset[str] = frozenset(
     {"**", "*", "/", ".", "./", "/**", "./**", "**/*", "/*"})
 
+#: The quickfix protected-surfaces baseline policy (the DECLARED framework surface
+#: set the QA write-allowlist may never overlap — Codex G1-R1 P0-1).
+_QUICKFIX_POLICY_RELPATH = os.path.join(
+    "governance", "quickfix-protected-surfaces.policy.yaml")
+#: Flow-artifact surfaces protected IN ADDITION to the quickfix baseline: the
+#: signed PLAN documents and the flow engine's state/signoff/ledger home.
+_FLOW_PROTECTED_SURFACES: tuple[tuple[str, str], ...] = (
+    ("flow_plan_docs", "docs/plans/**"),
+    ("flow_engine_state", ".orchestrator/flow/**"),
+)
+
+
+def _load_baseline_protected_globs() -> tuple[list[tuple[str, str]], Optional[str]]:
+    """The DECLARED protected baseline as (surface_id, glob) pairs: the quickfix
+    policy's mandatory_surfaces ∪ _FLOW_PROTECTED_SURFACES. Returns
+    ``(pairs, load_error)`` — a non-None ``load_error`` means the policy file is
+    missing/unreadable; the caller FAILS CLOSED with an ERROR (the flow surfaces
+    are still returned so the remaining overlap checks run regardless)."""
+    pairs: list[tuple[str, str]] = list(_FLOW_PROTECTED_SURFACES)
+    path = (os.path.join(_REPO_ROOT, _QUICKFIX_POLICY_RELPATH)
+            if _REPO_ROOT else None)
+    if not path or not os.path.isfile(path):
+        return pairs, f"quickfix protected-surfaces policy not found at {path!r}"
+    try:
+        data = _load_yaml_file(path)
+        for surface in (data.get("mandatory_surfaces") or []):
+            if not isinstance(surface, dict):
+                continue
+            sid = str(surface.get("id") or "unnamed")
+            for g in (surface.get("globs") or []):
+                pairs.append((sid, str(g)))
+    except Exception as exc:  # noqa: BLE001 - fail closed, never a silent skip
+        return pairs, f"quickfix protected-surfaces policy unreadable: {exc}"
+    return pairs, None
+
+
+def _glob_witness(pattern: str) -> str:
+    """A MINIMAL concrete path matched by a safe-subset glob: '**' segments
+    collapse to ZERO segments (a trailing '/**' contributes one representative
+    'x' segment — a bare directory is never a touched file), '*'→'x' runs,
+    '?'→'x'. Used for the containment-level glob-intersection test below."""
+    parts = pattern.split("/")
+    segs: list[str] = []
+    for i, seg in enumerate(parts):
+        if seg == "**":
+            if i == len(parts) - 1:
+                segs.append("x")
+            continue
+        segs.append(seg.replace("*", "x").replace("?", "x"))
+    return "/".join(segs) or "x"
+
+
+def _globs_overlap(a, b) -> bool:
+    """Containment-level SEMANTIC intersection of two compiled quickfix Globs:
+    either glob matches the other's minimal witness path. Sound (a matched
+    witness IS a concrete shared path — no false positives) and catches
+    containment in either direction plus identical trees (e.g. src/app/** vs
+    src/**), which string equality cannot. Deliberately NOT the full
+    regex-product intersection: deep synthetic crossings (e2e/** ∩ **/schemas/**
+    at e2e/schemas/x) are left to the RUNTIME per-round guard over the actually
+    touched paths (quickfix.guard), which is the complete enforcement layer."""
+    return a.matches(_glob_witness(b.pattern)) or b.matches(_glob_witness(a.pattern))
+
 
 def _check_flow_tooling_exclusivity(charter: dict, report: Report, mode: str) -> None:
     """Semantic duplicate of the schema's mode-split tooling guards, with better
@@ -1928,15 +1991,31 @@ def _norm_glob(g: Any) -> str:
 
 
 def _check_qa_write_allowlist(charter: dict, report: Report) -> None:
-    """QA write-allowlist shape (flow PLAN §4.4/§5.3): present + non-empty (the
-    engine refuses to spawn QA without one); no '**'/repo-root glob (that is no
-    allowlist at all); disjoint from qa.do_not_touch (an entry cannot be both
-    writable and forbidden — literal, normalized comparison; glob-semantic overlap
-    is the runtime guard's territory)."""
+    """QA write-allowlist shape + DECLARED-SURFACE intersection (flow PLAN
+    §4.4/§5.3; Codex G1-R1 P0-1):
+      * present + non-empty (the engine refuses to spawn QA without one);
+      * no '**'/repo-root glob (that is no allowlist at all);
+      * every entry is in the quickfix SAFE glob subset (the same grammar the
+        runtime guard compiles — an uncompilable entry could never be enforced);
+      * SEMANTIC intersection (containment-level, via the quickfix globmatch
+        machinery — never string equality) with any DECLARED protected surface
+        ⇒ ERROR: the quickfix baseline policy mandatory_surfaces
+        (governance/quickfix-protected-surfaces.policy.yaml), the flow artifact
+        surfaces (docs/plans/**, .orchestrator/flow/**), and qa.do_not_touch.
+
+    HONEST LIMIT (for G2 to record in flow-governance.md): an arbitrary
+    "functional code directory" is NOT mechanically inferable, so this static
+    check is exactly against the DECLARED surfaces above — an allowlist glob
+    over an UNDECLARED functional dir passes here and is caught at runtime by
+    the per-round quickfix.guard over the actually-touched paths. The
+    witness-based intersection flags containment either way + identical trees;
+    it deliberately ignores deep synthetic crossings (see _globs_overlap)."""
     tooling = charter.get("tooling")
     qa = tooling.get("qa") if isinstance(tooling, dict) else None
     if not isinstance(qa, dict):
         return  # absence is _check_flow_tooling_exclusivity's finding
+    from quickfix.errors import GlobError  # engine-kit sibling package
+    from quickfix.globmatch import Glob
     base = "tooling.qa.write_allowlist"
     wl = qa.get("write_allowlist")
     if not isinstance(wl, list) or not wl:
@@ -1948,6 +2027,7 @@ def _check_qa_write_allowlist(charter: dict, report: Report) -> None:
             base,
         )
         return
+    compiled: list[tuple[int, str, Glob]] = []
     for idx, raw in enumerate(wl):
         g = _norm_glob(raw)
         if g in _ALLOWLIST_FORBIDDEN_GLOBS or not g:
@@ -1958,17 +2038,93 @@ def _check_qa_write_allowlist(charter: dict, report: Report) -> None:
                 f"the QA-writable directories explicitly (flow PLAN §5.3)",
                 f"{base}[{idx}]",
             )
-    dnt = qa.get("do_not_touch")
-    if isinstance(dnt, list):
-        overlap = sorted({_norm_glob(g) for g in wl} &
-                         {_norm_glob(g) for g in dnt})
-        if overlap:
+            continue
+        try:
+            compiled.append((idx, g, Glob(g)))
+        except GlobError as exc:
             report.error(
                 "qa_write_allowlist",
-                f"tooling.qa.write_allowlist and tooling.qa.do_not_touch overlap "
-                f"on {overlap}; an entry cannot be simultaneously writable and "
-                f"forbidden (flow PLAN §5.3)",
-                base,
+                f"tooling.qa.write_allowlist[{idx}] = {raw!r} is not in the safe "
+                f"glob subset the runtime guard enforces ({exc}); an "
+                f"unenforceable allowlist entry is rejected fail-closed",
+                f"{base}[{idx}]",
+            )
+    # --- DECLARED protected surfaces: quickfix baseline ∪ flow artifacts. -----
+    protected_pairs, load_err = _load_baseline_protected_globs()
+    if load_err:
+        report.error(
+            "qa_write_allowlist",
+            f"cannot verify the QA write-allowlist against the declared protected "
+            f"baseline: {load_err}; the flow allowlist check REQUIRES the quickfix "
+            f"protected-surfaces policy (fail-closed)",
+            base,
+        )
+    protected: list[tuple[str, str, Glob]] = []
+    for sid, pat in protected_pairs:
+        try:
+            protected.append((sid, pat, Glob(pat)))
+        except GlobError:  # pragma: no cover - the shipped policy is safe-subset
+            continue
+    dnt = qa.get("do_not_touch")
+    dnt_compiled: list[tuple[str, Glob]] = []
+    if isinstance(dnt, list):
+        for raw in dnt:
+            g = _norm_glob(raw)
+            if not g:
+                continue
+            try:
+                dnt_compiled.append((g, Glob(g)))
+            except GlobError as exc:
+                report.error(
+                    "qa_write_allowlist",
+                    f"tooling.qa.do_not_touch entry {raw!r} is not in the safe "
+                    f"glob subset the runtime guard enforces ({exc})",
+                    "tooling.qa.do_not_touch",
+                )
+    for idx, g, glob in compiled:
+        for sid, pat, pglob in protected:
+            if _globs_overlap(glob, pglob):
+                report.error(
+                    "qa_write_allowlist",
+                    f"tooling.qa.write_allowlist[{idx}] = {g!r} intersects the "
+                    f"DECLARED protected surface '{sid}' ({pat!r}); the QA "
+                    f"allowlist may never authorize writes into a protected "
+                    f"surface (flow PLAN §4.4 / Codex G1-R1 P0-1)",
+                    f"{base}[{idx}]",
+                )
+        for dpat, dglob in dnt_compiled:
+            if _globs_overlap(glob, dglob):
+                report.error(
+                    "qa_write_allowlist",
+                    f"tooling.qa.write_allowlist[{idx}] = {g!r} intersects "
+                    f"tooling.qa.do_not_touch entry {dpat!r} (semantic glob "
+                    f"intersection, not string equality); an entry cannot be "
+                    f"simultaneously writable and forbidden (flow PLAN §5.3)",
+                    f"{base}[{idx}]",
+                )
+
+
+def _check_flow_read_only_roles(charter: dict, report: Report) -> None:
+    """Codex G1-R1 P0-2 semantic backstop of the schema const: the flow read-only
+    roles (plan, plan_review — registry-derived) have sandbox PINNED to
+    read_only; ANY other declared value (workspace_write included) ⇒ ERROR, so a
+    read-only flow role can never opt into write access even on the schema-less
+    validate_semantics call path (F#1: the ENGINE writes PLAN.md; F#2: the plan
+    reviewer is a read-only judge)."""
+    tooling = charter.get("tooling")
+    if not isinstance(tooling, dict):
+        return
+    for key in sorted(effective_roles.read_only_default_charter_keys(MODE_FLOW)):
+        cfg = tooling.get(key)
+        if isinstance(cfg, dict) and "sandbox" in cfg \
+                and cfg.get("sandbox") != "read_only":
+            report.error(
+                "flow_read_only_role",
+                f"tooling.{key}.sandbox = {cfg.get('sandbox')!r}; flow role "
+                f"'{key}' is read-only BY CONTRACT — sandbox is pinned to "
+                f"read_only and cannot opt into write access "
+                f"(flow PLAN §5.1/§5.3, F#1/F#2)",
+                f"tooling.{key}.sandbox",
             )
 
 
@@ -2071,6 +2227,7 @@ def validate_semantics(charter: Any, report: Report, overrides: Optional[Overrid
     if mode == MODE_FLOW:
         _check_qa_independence(charter, report)
         _check_qa_write_allowlist(charter, report)
+        _check_flow_read_only_roles(charter, report)
         _check_flow_loop_bounds(charter, report)
         _check_plan_signoff_required(charter, report)
     # Δ-19 / §1.7-F §A.3 static guard — cross-check the campaign plan (structural schema +

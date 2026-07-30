@@ -39,11 +39,57 @@
         "properties": {
           "prev_digest": {"$ref": "#/$defs/sha256", "description": "MUST equal the prior chain element's digest (deltas[0].prev_digest = signed_scope_hash)."},
           "digest": {"$ref": "#/$defs/sha256", "description": "sha256(canonical_json({prev_digest, kind, content})) — the new chain head."},
-          "kind": {"type": "string", "enum": ["allowlist_extension", "scope_amendment", "skill_grant"], "description": "What authority changed."},
-          "content": {"type": "object", "description": "The FULL post-change authority (e.g. the complete effective write_allowlist, not just the added globs) — it enters the freshness basis (R2 P0-4)."},
+          "kind": {"type": "string", "enum": ["allowlist_extension", "scope_amendment", "skill_grant"], "description": "What authority changed. content is DISCRIMINATED per kind (Codex G1-R1 P1-1): each kind REQUIRES the complete post-change authority — never just the addition — because content enters the freshness basis (R2 P0-4)."},
+          "content": {"type": "object", "minProperties": 1, "description": "The FULL post-change authority (per-kind required shape below): allowlist_extension → the complete effective write_allowlist; scope_amendment → the complete effective do_not_touch; skill_grant → the complete post-grant effective_skill_hash_by_role map."},
           "signer": {"type": "string", "minLength": 1},
           "signed_at": {"type": "string", "minLength": 1}
-        }
+        },
+        "allOf": [
+          {
+            "if": {"properties": {"kind": {"const": "allowlist_extension"}}, "required": ["kind"]},
+            "then": {
+              "properties": {
+                "content": {
+                  "required": ["write_allowlist"],
+                  "properties": {
+                    "write_allowlist": {"type": "array", "items": {"type": "string", "minLength": 1}, "minItems": 1}
+                  }
+                }
+              }
+            }
+          },
+          {
+            "if": {"properties": {"kind": {"const": "scope_amendment"}}, "required": ["kind"]},
+            "then": {
+              "properties": {
+                "content": {
+                  "required": ["do_not_touch"],
+                  "properties": {
+                    "do_not_touch": {"type": "array", "items": {"type": "string", "minLength": 1}}
+                  }
+                }
+              }
+            }
+          },
+          {
+            "if": {"properties": {"kind": {"const": "skill_grant"}}, "required": ["kind"]},
+            "then": {
+              "properties": {
+                "content": {
+                  "required": ["effective_skill_hash_by_role"],
+                  "properties": {
+                    "effective_skill_hash_by_role": {
+                      "type": "object",
+                      "additionalProperties": {"$ref": "#/$defs/sha256"},
+                      "propertyNames": {"enum": ["flow_plan", "flow_deliver", "flow_qa"]},
+                      "required": ["flow_deliver", "flow_qa"]
+                    }
+                  }
+                }
+              }
+            }
+          }
+        ]
       }
     }
   },

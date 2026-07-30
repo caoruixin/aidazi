@@ -209,13 +209,17 @@ def _reject_flow_charter(charter) -> None:
     (engine-kit/flow/) EXCLUSIVELY. Called unconditionally at the top of ALL THREE
     public execution entrypoints (run_campaign_entry / run_loop / run_requirement_entry)
     so injected-adapter/mock paths — which never run the charter validator — are
-    covered too. Raises CharterValidationError (a ValueError). Legacy charters
-    (mode absent or 'delivery') pass through untouched."""
-    if isinstance(charter, dict) and charter.get("orchestration_mode") == "flow":
+    covered too. FAIL-CLOSED past 'flow' (Codex G1-R1 fold): ANY mode other than
+    absent/'delivery' is refused here — an UNKNOWN mode must not slip through the
+    never-validated mock/injected-adapter path either. Raises CharterValidationError
+    (a ValueError). Legacy charters (mode absent or 'delivery') pass untouched."""
+    mode = charter.get("orchestration_mode") if isinstance(charter, dict) else None
+    if mode not in (None, "delivery"):
         raise CharterValidationError(
-            "charter declares orchestration_mode: flow — the legacy delivery engine "
-            "(run_loop/campaign) refuses flow charters; run it via the flow engine "
-            "(engine-kit/flow/) instead")
+            f"charter declares orchestration_mode: {mode} — the legacy delivery "
+            f"engine (run_loop/campaign) drives only delivery-mode charters "
+            f"(absent = delivery); a flow charter runs via the flow engine "
+            f"(engine-kit/flow/), and an unknown mode is refused fail-closed")
 
 
 def campaign_plan_validation_report(plan: dict):

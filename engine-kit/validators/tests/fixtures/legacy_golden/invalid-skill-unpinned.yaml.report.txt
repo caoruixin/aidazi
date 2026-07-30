@@ -1,0 +1,3 @@
+[ERROR] skill_unpinned: role 'deliver' binds skill 'some-floating-skill' with no commit/pin (binding.pin absent and no catalog source.commit); unpinned / runtime-fetched skill sources are FORBIDDEN (role-configuration-contract.md §2; Constitution §1.7 Δ-C4) @ tooling.deliver.skills
+[WARN ] connector_catalog_absent: role 'acceptance' grants connectors but connectors/registry.yaml is absent; catalog cross-reference skipped (binding-level checks still applied; default-deny unaffected) @ tooling.acceptance.connectors
+1 error(s), 1 warning(s).

@@ -165,13 +165,13 @@
         "research": {"$ref": "#/$defs/agent_tooling"},
         "deliver": {"$ref": "#/$defs/agent_tooling"},
         "plan": {
-          "description": "Flow mode ONLY (PLAN §5.1/§5.3). The Flow Plan Agent (internal role flow_plan): authors/revises the plan document; read-only toward the repo (the ENGINE writes PLAN.md). Independence vs plan_review is ERROR-enforced (effective harness AND model must both differ and be provable).",
+          "description": "Flow mode ONLY (PLAN §5.1/§5.3). The Flow Plan Agent (internal role flow_plan): authors/revises the plan document; read-only toward the repo (the ENGINE writes PLAN.md). sandbox is PINNED to read_only — a plan author with write access would bypass the engine-written-PLAN discipline (F#1); charter_validator ERRORs on workspace_write as the semantic backstop. Independence vs plan_review is ERROR-enforced (effective harness AND model must both differ and be provable).",
           "allOf": [
             {"$ref": "#/$defs/agent_tooling"},
             {
               "type": "object",
               "properties": {
-                "sandbox": {"type": "string", "enum": ["workspace_write", "read_only"], "default": "read_only"}
+                "sandbox": {"type": "string", "const": "read_only", "default": "read_only"}
               }
             }
           ]
@@ -189,7 +189,7 @@
                   "default": 8,
                   "description": "Review-round threshold at which the plan_review_nonconvergence MANDATORY_CHECKPOINT escalates to a human (PLAN §5.2; also fires when the same P0 survives 3 consecutive rounds). Absent ⇒ the engine default 8."
                 },
-                "sandbox": {"type": "string", "enum": ["workspace_write", "read_only"], "default": "read_only"}
+                "sandbox": {"type": "string", "const": "read_only", "default": "read_only", "description": "PINNED to read_only (F#2: plan_review is a read-only judge; workspace_write is schema-rejected AND validator-ERRORed)."}
               }
             }
           ]
