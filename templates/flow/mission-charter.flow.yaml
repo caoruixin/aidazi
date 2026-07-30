@@ -85,8 +85,11 @@ tooling:
       - playwright.config.*
       - scripts/verify/**
       - docs/qa-reports/**
-    # QA-forbidden surfaces on top of the engine's protected set (signed PLAN,
-    # ledger, signoff, state dirs).
+    # REQUIRED: the charter's DECLARED functional-code protected surface, on top
+    # of the engine's protected set (signed PLAN, ledger, signoff, state dirs).
+    # MUST cover the product's functional source roots — src/**, app/**, lib/**
+    # as applicable to YOUR repo; a flow charter without it does not validate,
+    # and no write_allowlist entry may semantically intersect it.
     do_not_touch:
       - src/**
     loop:

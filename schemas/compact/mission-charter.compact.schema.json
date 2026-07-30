@@ -321,7 +321,8 @@
             {
               "type": "object",
               "required": [
-                "write_allowlist"
+                "write_allowlist",
+                "do_not_touch"
               ],
               "properties": {
                 "write_allowlist": {
@@ -337,7 +338,8 @@
                   "items": {
                     "type": "string",
                     "minLength": 1
-                  }
+                  },
+                  "minItems": 1
                 },
                 "loop": {
                   "type": "object",
@@ -1283,5 +1285,5 @@
     }
   },
   "x-canonical-source": "mission-charter.schema.json",
-  "x-canonical-sha256": "c1142d49219a19057abd968911592706f68d31dcc5cf9e09308477a46b92bf0c"
+  "x-canonical-sha256": "634d77e13e52fbc54fe6e052649ec5add0e19e17f0699eb0da9380ede0d42e4f"
 }

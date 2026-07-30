@@ -200,18 +200,19 @@
             {"$ref": "#/$defs/agent_tooling"},
             {
               "type": "object",
-              "required": ["write_allowlist"],
+              "required": ["write_allowlist", "do_not_touch"],
               "properties": {
                 "write_allowlist": {
                   "type": "array",
                   "items": {"type": "string", "minLength": 1},
                   "minItems": 1,
-                  "description": "Globs QA MAY write under (e.g. e2e/**, docs/qa-reports/**). REQUIRED + non-empty: without it the engine refuses to spawn QA (PLAN §4.4). '**' / a repo-root glob is rejected (that is no allowlist), and it must be disjoint from qa.do_not_touch."
+                  "description": "Globs QA MAY write under (e.g. e2e/**, docs/qa-reports/**). REQUIRED + non-empty: without it the engine refuses to spawn QA (PLAN §4.4). '**' / a repo-root glob is rejected (that is no allowlist), and no entry may semantically intersect qa.do_not_touch, the flow artifact surfaces, or a quickfix protected surface (charter_validator, complete glob intersection)."
                 },
                 "do_not_touch": {
                   "type": "array",
                   "items": {"type": "string", "minLength": 1},
-                  "description": "Additional QA-forbidden surfaces (on top of the engine's protected surfaces: the signed PLAN, ledger, signoff, state dirs). Must be disjoint from write_allowlist."
+                  "minItems": 1,
+                  "description": "REQUIRED + non-empty (Codex G1-R2 P0-1): the charter's DECLARED functional-code protected surface, on top of the engine's own protected surfaces (signed PLAN, ledger, signoff, state dirs). It MUST cover the product's functional source roots — e.g. src/**, app/**, lib/** as applicable — so the QA write-allowlist can never be aimed at functional code: a flow charter that declares no functional surface does not validate, and the validator rejects any allowlist entry whose glob language intersects an entry here. The engine passes this list into the runtime QA round guard (ProtectedSurfaces) so runtime enforcement matches this declaration."
                 },
                 "loop": {
                   "type": "object",

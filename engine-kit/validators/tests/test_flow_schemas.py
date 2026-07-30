@@ -12,10 +12,13 @@ _TESTS_DIR = os.path.dirname(os.path.abspath(__file__))
 _VALIDATORS_DIR = os.path.dirname(_TESTS_DIR)
 _ENGINE_KIT_DIR = os.path.dirname(_VALIDATORS_DIR)
 _REPO_ROOT = os.path.dirname(_ENGINE_KIT_DIR)
-if _VALIDATORS_DIR not in sys.path:
-    sys.path.insert(0, _VALIDATORS_DIR)
+for _p in (_VALIDATORS_DIR, os.path.join(_ENGINE_KIT_DIR, "tools")):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
 
 from jsonschema import Draft202012Validator  # noqa: E402
+
+import project_schema  # noqa: E402  (engine-kit/tools — annotation stripper)
 
 FLOW_SCHEMA_DIR = os.path.join(_REPO_ROOT, "schemas", "flow")
 
@@ -181,23 +184,129 @@ class FlowStateTests(unittest.TestCase):
                          post_fingerprint=_fingerprint())])]
         self.assertEqual(_errors("flow-state.schema.json", s), [])
 
-    def test_embedded_decision_shape_in_lockstep_with_canonical(self):
-        # DRIFT GUARD (P0-3): the flow-state $defs.checkpoint_decision embed must
-        # mirror the canonical flow-checkpoint-decision top-level shape exactly
-        # (required set, property keys, checkpoint-id enum, action-kind enum).
-        embed = _load("flow-state.schema.json")["$defs"]["checkpoint_decision"]
+    @staticmethod
+    def _canonicalize(subtree) -> str:
+        # Machine-shape identity: annotations (title/description/$comment/
+        # examples) stripped in schema position, then key-sorted JSON.
+        return json.dumps(project_schema.strip_annotations(subtree),
+                          sort_keys=True)
+
+    def test_embedded_decision_full_structural_equality(self):
+        # DRIFT GUARD (Codex G1-R1 P0-3 + G1-R2 P0-2): the flow-state
+        # $defs.checkpoint_decision embed carries the FULL canonical shape —
+        # required set, closed enums, the discriminated per-kind action oneOf
+        # AND the checkpoint→allowed-kind allOf bindings — asserted by
+        # canonicalized structural EQUALITY of the operative subtrees (never
+        # property/enum-set sampling). The repo's schema loading has no
+        # cross-file $ref, so mirroring + this guard is the lockstep mechanism.
+        state = _load("flow-state.schema.json")
         canon = _load("flow-checkpoint-decision.schema.json")
-        self.assertEqual(sorted(embed["required"]), sorted(canon["required"]))
-        self.assertEqual(sorted(embed["properties"]), sorted(canon["properties"]))
-        self.assertEqual(embed["properties"]["checkpoint_id"]["enum"],
-                         canon["properties"]["checkpoint_id"]["enum"])
-        canon_kinds = set()
-        for ref in canon["properties"]["action"]["oneOf"]:
-            variant = canon["$defs"][ref["$ref"].rsplit("/", 1)[1]]
-            canon_kinds.add(variant["properties"]["kind"]["const"])
-        self.assertEqual(
-            set(embed["properties"]["action"]["properties"]["kind"]["enum"]),
-            canon_kinds)
+        embed = state["$defs"]["checkpoint_decision"]
+        for key in ("type", "required", "additionalProperties", "properties",
+                    "allOf"):
+            self.assertEqual(
+                self._canonicalize(embed[key]), self._canonicalize(canon[key]),
+                f"embedded decision {key!r} drifted from the canonical schema")
+        # Every referenced $def (the act_* variants + the digest/fingerprint
+        # shapes) must be machine-identical in both files.
+        canon_act = sorted(k for k in canon["$defs"] if k.startswith("act_"))
+        state_act = sorted(k for k in state["$defs"] if k.startswith("act_"))
+        self.assertEqual(canon_act, state_act)
+        for name in canon_act + ["sha256", "workspace_fingerprint"]:
+            self.assertEqual(
+                self._canonicalize(state["$defs"][name]),
+                self._canonicalize(canon["$defs"][name]),
+                f"$defs.{name} drifted between flow-state and the canonical")
+
+    def _embed_validator(self) -> Draft202012Validator:
+        state = _load("flow-state.schema.json")
+        return Draft202012Validator(
+            {"$schema": state["$schema"],
+             "$ref": "#/$defs/checkpoint_decision", "$defs": state["$defs"]})
+
+    def _decision_fixtures(self):
+        """A shared decision fixture sweep: (label, decision, valid?)."""
+        ship = {"schema": "flow-checkpoint-decision@1", "flow_id": "flow-001",
+                "checkpoint_id": "flow_ship_signoff", "checkpoint_digest": SHA,
+                "decision_digest": SHA,
+                "action": {"kind": "ship", "effective_signoff_digest": SHA,
+                           "final_head": {"oid": OID, "ref": "refs/heads/x"},
+                           "plan_sha": SHA, "ledger_digest": SHA,
+                           "results_sha": SHA},
+                "signer": "human", "signed_at": "t"}
+        def variant(checkpoint_id=None, action=None, drop=None, extra=None):
+            d = json.loads(json.dumps(ship))
+            if checkpoint_id:
+                d["checkpoint_id"] = checkpoint_id
+            if action is not None:
+                d["action"] = action
+            if drop:
+                del d["action"][drop]
+            if extra:
+                d["action"][extra] = "x"
+            return d
+        return [
+            ("valid ship", ship, True),
+            ("valid no_ship", variant(action={"kind": "no_ship",
+                                              "rationale": "r"}), True),
+            ("valid arbitrate", variant(
+                checkpoint_id="qa_triage_deadlock",
+                action={"kind": "arbitrate",
+                        "resolutions": [{"finding_id": "QA-1",
+                                         "resolution": "fix_required",
+                                         "rationale": "r"}]}), True),
+            ("valid proceed", variant(checkpoint_id="mission_start",
+                                      action={"kind": "proceed"}), True),
+            ("ship missing binding", variant(drop="plan_sha"), False),
+            ("bare ship kind", variant(action={"kind": "ship"}), False),
+            ("invalid pair", variant(checkpoint_id="mission_start"), False),
+            ("no_ship on mission_start", variant(
+                checkpoint_id="mission_start",
+                action={"kind": "no_ship", "rationale": "r"}), False),
+            ("extra action property", variant(extra="bogus"), False),
+            ("unknown kind", variant(action={"kind": "made_up"}), False),
+            ("empty action", variant(action={}), False),
+            ("unknown checkpoint", variant(checkpoint_id="made_up_gate"), False),
+        ]
+
+    def test_embed_and_canonical_accept_identically(self):
+        # ACCEPTANCE EQUIVALENCE (G1-R2 P0-2): drive BOTH validators over the
+        # same fixture sweep — a decision is valid under the canonical schema
+        # iff it is valid under the flow-state embed.
+        canon_v = _validator("flow-checkpoint-decision.schema.json")
+        embed_v = self._embed_validator()
+        for label, decision, want_valid in self._decision_fixtures():
+            canon_ok = not list(canon_v.iter_errors(decision))
+            embed_ok = not list(embed_v.iter_errors(decision))
+            self.assertEqual(canon_ok, embed_ok,
+                             f"{label}: canonical={canon_ok} embed={embed_ok}")
+            self.assertEqual(canon_ok, want_valid, f"{label}: expected "
+                             f"valid={want_valid}, canonical says {canon_ok}")
+
+    def test_journal_rejects_ship_without_bindings(self):
+        # G1-R2 P0-2 negative: flow_ship_signoff + bare {"kind":"ship"} in a
+        # JOURNAL entry must fail (the per-kind oneOf variant requires the
+        # signed binding fields inside the embed too).
+        s = self._state()
+        d = self._journal_decision()
+        d["action"] = {"kind": "ship"}
+        s["decision_journal"] = [self._journal_entry(decision=d)]
+        self.assertTrue(_errors("flow-state.schema.json", s))
+
+    def test_journal_rejects_invalid_checkpoint_action_pair(self):
+        s = self._state()
+        d = self._journal_decision()
+        d["checkpoint_id"] = "mission_start"  # no_ship is not allowed there
+        s["decision_journal"] = [self._journal_entry(
+            checkpoint_id="mission_start", decision=d)]
+        self.assertTrue(_errors("flow-state.schema.json", s))
+
+    def test_journal_rejects_extra_action_properties(self):
+        s = self._state()
+        d = self._journal_decision()
+        d["action"]["bogus"] = "x"  # act variants are closed
+        s["decision_journal"] = [self._journal_entry(decision=d)]
+        self.assertTrue(_errors("flow-state.schema.json", s))
 
 
 class PlanVerdictTests(unittest.TestCase):
@@ -458,6 +567,34 @@ class PlanSignoffTests(unittest.TestCase):
         self.assertEqual(_errors(
             "flow-plan-signoff.schema.json",
             self._with_delta("scope_amendment", {"do_not_touch": []})), [])
+
+    def test_per_kind_content_closed_to_required_fields(self):
+        # Codex G1-R2 P1-1: each per-kind content is additionalProperties:false
+        # — the REQUIRED field PLUS a wrong-kind/arbitrary extra must fail, for
+        # all three kinds.
+        cases = (
+            ("allowlist_extension",
+             {"write_allowlist": ["e2e/**"], "do_not_touch": ["src/**"]}),
+            ("allowlist_extension",
+             {"write_allowlist": ["e2e/**"], "note": "extra"}),
+            ("scope_amendment",
+             {"do_not_touch": ["src/**"], "write_allowlist": ["e2e/**"]}),
+            ("scope_amendment",
+             {"do_not_touch": ["src/**"], "anything": 1}),
+            ("skill_grant",
+             {"effective_skill_hash_by_role": {"flow_deliver": SHA,
+                                               "flow_qa": SHA},
+              "write_allowlist": ["e2e/**"]}),
+            ("skill_grant",
+             {"effective_skill_hash_by_role": {"flow_deliver": SHA,
+                                               "flow_qa": SHA},
+              "extra": "x"}),
+        )
+        for kind, content in cases:
+            errs = _errors("flow-plan-signoff.schema.json",
+                           self._with_delta(kind, content))
+            self.assertTrue(errs, f"{kind} content with extras {sorted(content)} "
+                                  f"must be rejected (closed per-kind shape)")
 
     def test_skill_grant_requires_full_per_role_hash_map(self):
         self.assertTrue(_errors("flow-plan-signoff.schema.json",

@@ -56,6 +56,8 @@ FLOW_RULE_FAMILY = frozenset({
     "flow_tooling_missing",
     "flow_independence",
     "qa_write_allowlist",
+    "qa_do_not_touch_required",
+    "flow_read_only_role",
     "flow_loop_bounds",
     "flow_plan_signoff_required",
     "flow_role_needs_coding_agent",
@@ -390,6 +392,74 @@ class AllowlistShapeTests(unittest.TestCase):
             do_not_touch=["src/**"])
         self.assertNotIn("qa_write_allowlist", report.rules_fired)
         self.assertTrue(report.ok, report.render())
+
+    # ---- Codex G1-R2 P0-1: required declared functional surface + complete
+    # intersection (UNMASKED negatives — no test declares src/** unless the
+    # scenario is about src/**). ----------------------------------------------
+    def test_do_not_touch_omitted_errors_both_layers(self):
+        charter = _flow_charter()
+        del charter["tooling"]["qa"]["do_not_touch"]
+        report = cv.validate_charter(charter)
+        self.assertFalse(report.ok)
+        self.assertIn("qa_do_not_touch_required", report.rules_fired)
+        self.assertIn("structural", report.rules_fired)  # schema required too
+
+    def test_do_not_touch_empty_errors(self):
+        report = self._validate(do_not_touch=[])
+        self.assertFalse(report.ok)
+        self.assertIn("qa_do_not_touch_required", report.rules_fired)
+
+    def test_do_not_touch_required_fires_without_schema_layer(self):
+        charter = _flow_charter()
+        del charter["tooling"]["qa"]["do_not_touch"]
+        report = cv.Report()
+        cv.validate_semantics(charter, report)
+        self.assertIn("qa_do_not_touch_required", report.rules_fired)
+
+    def test_allowlist_src_vs_declared_src_rejected_by_intersection(self):
+        # The R2 P0 scenario, unmasked: the declared functional surface is the
+        # ONLY reason src/** is rejected — and it must be (complete intersection).
+        report = self._validate(allowlist=["src/**"], do_not_touch=["src/**"])
+        self.assertFalse(report.ok)
+        self.assertIn("qa_write_allowlist", report.rules_fired)
+
+    def test_crossing_star_patterns_rejected(self):
+        # src/a* × src/*b share src/ab — the R1 witness heuristic missed this;
+        # the complete intersection must not.
+        report = self._validate(allowlist=["src/a*"], do_not_touch=["src/*b"])
+        self.assertFalse(report.ok)
+        errs = [i for i in report.errors if i.rule == "qa_write_allowlist"]
+        self.assertTrue(any("src/a*" in i.message for i in errs), report.render())
+
+
+class GlobIntersectUnitTests(unittest.TestCase):
+    """Codex G1-R2 P0-1: proof tests for the COMPLETE safe-subset glob
+    intersection (_globs_intersect — segment/character product automaton)."""
+
+    CASES = (
+        ("src/a*", "src/*b", True),        # crossing stars: witness src/ab
+        ("src/**", "docs/**", False),      # disjoint anchored trees
+        ("**/x.py", "src/**", True),       # witness src/x.py
+        ("src/app.py", "src/*", True),     # literal vs star
+        ("src/app.py", "docs/*", False),   # literal vs star, disjoint
+        ("src/app.py", "src/app.py", True),
+        ("src/app.py", "src/app.js", False),
+        ("src/**", "src/**", True),
+        ("src/app/**", "src/**", True),    # containment
+        ("src/**", "src/app/**", True),    # containment, reverse
+        ("a/**/b", "a/b", True),           # '**' matching zero segments
+        ("a/**/b", "a/x/y/b", True),       # '**' matching many segments
+        ("a/**/b", "a/x/c", False),
+        ("src/a?c", "src/abc", True),      # '?' one char
+        ("src/a?c", "src/abbc", False),
+        ("docs/qa-reports/**", "docs/plans/**", False),
+    )
+
+    def test_intersection_decision_matrix(self):
+        for a, b, want in self.CASES:
+            self.assertEqual(cv._globs_intersect(a, b), want, f"{a!r} × {b!r}")
+            # Intersection is symmetric.
+            self.assertEqual(cv._globs_intersect(b, a), want, f"{b!r} × {a!r}")
 
 
 class FlowReadOnlyRoleTests(unittest.TestCase):

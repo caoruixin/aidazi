@@ -1828,12 +1828,13 @@ _FLOW_PROTECTED_SURFACES: tuple[tuple[str, str], ...] = (
 
 
 def _load_baseline_protected_globs() -> tuple[list[tuple[str, str]], Optional[str]]:
-    """The DECLARED protected baseline as (surface_id, glob) pairs: the quickfix
-    policy's mandatory_surfaces ∪ _FLOW_PROTECTED_SURFACES. Returns
-    ``(pairs, load_error)`` — a non-None ``load_error`` means the policy file is
-    missing/unreadable; the caller FAILS CLOSED with an ERROR (the flow surfaces
-    are still returned so the remaining overlap checks run regardless)."""
-    pairs: list[tuple[str, str]] = list(_FLOW_PROTECTED_SURFACES)
+    """The framework-DECLARED protected baseline as (surface_id, glob) pairs from
+    the quickfix policy's mandatory_surfaces (the flow-artifact surfaces are a
+    separate, ANCHORED set — _FLOW_PROTECTED_SURFACES — checked with the complete
+    intersection). Returns ``(pairs, load_error)`` — a non-None ``load_error``
+    means the policy file is missing/unreadable; the caller FAILS CLOSED with an
+    ERROR (the remaining overlap checks still run regardless)."""
+    pairs: list[tuple[str, str]] = []
     path = (os.path.join(_REPO_ROOT, _QUICKFIX_POLICY_RELPATH)
             if _REPO_ROOT else None)
     if not path or not os.path.isfile(path):
@@ -1849,6 +1850,80 @@ def _load_baseline_protected_globs() -> tuple[list[tuple[str, str]], Optional[st
     except Exception as exc:  # noqa: BLE001 - fail closed, never a silent skip
         return pairs, f"quickfix protected-surfaces policy unreadable: {exc}"
     return pairs, None
+
+
+def _seg_patterns_intersect(p: str, q: str) -> bool:
+    """COMPLETE intersection decision for two SINGLE-SEGMENT safe-subset patterns
+    ('*' = any non-slash run, '?' = one char, else literal): product-automaton
+    reachability over character positions (memoized). True iff SOME string
+    matches both — e.g. 'a*' × '*b' share 'ab'; 'app.py' × '*' share 'app.py';
+    'qa-reports' × 'plans' share nothing. Exact for the safe subset."""
+    import functools
+
+    @functools.lru_cache(maxsize=None)
+    def f(i: int, j: int) -> bool:
+        # '*' matching the EMPTY run (epsilon skips).
+        if i < len(p) and p[i] == "*" and f(i + 1, j):
+            return True
+        if j < len(q) and q[j] == "*" and f(i, j + 1):
+            return True
+        if i == len(p) and j == len(q):
+            return True
+        if i == len(p) or j == len(q):
+            return False
+        pc, qc = p[i], q[j]
+        # Consume ONE shared character: each side must accept the SAME char.
+        if pc not in "*?" and qc not in "*?" and pc != qc:
+            return False
+        ni = i if pc == "*" else i + 1
+        nj = j if qc == "*" else j + 1
+        if (ni, nj) == (i, j):
+            # Both '*': consuming together adds no state; the epsilon skips
+            # above already explore every advance.
+            return False
+        return f(ni, nj)
+
+    return f(0, 0)
+
+
+def _globs_intersect(a_pattern: str, b_pattern: str) -> bool:
+    """COMPLETE intersection decision for two safe-subset GLOBS (Codex G1-R2
+    P0-1): True iff SOME repo-relative path matches both. Segment-product
+    reachability — '**' matches zero-or-more whole segments (zero via the
+    epsilon skips, one-or-more via the consume-and-stay transition); concrete
+    segment pairs delegate to the character-level product above. Decidable +
+    exact for the safe subset (no classes/braces by construction), so crossing
+    patterns like 'src/a*' × 'src/*b' (shared path src/ab) ARE detected — the
+    R1 witness heuristic missed them."""
+    A, B = a_pattern.split("/"), b_pattern.split("/")
+    m, n = len(A), len(B)
+    import functools
+
+    @functools.lru_cache(maxsize=None)
+    def f(i: int, j: int) -> bool:
+        # '**' matching ZERO segments.
+        if i < m and A[i] == "**" and f(i + 1, j):
+            return True
+        if j < n and B[j] == "**" and f(i, j + 1):
+            return True
+        if i == m and j == n:
+            return True
+        if i == m or j == n:
+            return False
+        a_any, b_any = A[i] == "**", B[j] == "**"
+        if a_any and b_any:
+            # Both '**' consuming together adds no state; the zero-skips above
+            # already explore every advance.
+            return False
+        if a_any or b_any:
+            ok = True  # '**' matches any single segment the other side takes
+        else:
+            ok = _seg_patterns_intersect(A[i], B[j])
+        if not ok:
+            return False
+        return f(i if a_any else i + 1, j if b_any else j + 1)
+
+    return f(0, 0)
 
 
 def _glob_witness(pattern: str) -> str:
@@ -1991,25 +2066,41 @@ def _norm_glob(g: Any) -> str:
 
 
 def _check_qa_write_allowlist(charter: dict, report: Report) -> None:
-    """QA write-allowlist shape + DECLARED-SURFACE intersection (flow PLAN
-    §4.4/§5.3; Codex G1-R1 P0-1):
-      * present + non-empty (the engine refuses to spawn QA without one);
-      * no '**'/repo-root glob (that is no allowlist at all);
-      * every entry is in the quickfix SAFE glob subset (the same grammar the
-        runtime guard compiles — an uncompilable entry could never be enforced);
-      * SEMANTIC intersection (containment-level, via the quickfix globmatch
-        machinery — never string equality) with any DECLARED protected surface
-        ⇒ ERROR: the quickfix baseline policy mandatory_surfaces
-        (governance/quickfix-protected-surfaces.policy.yaml), the flow artifact
-        surfaces (docs/plans/**, .orchestrator/flow/**), and qa.do_not_touch.
+    """QA write-allowlist + DECLARED functional surface (flow PLAN §4.4/§5.3;
+    Codex G1-R1 P0-1 + G1-R2 P0-1):
+      * write_allowlist present + non-empty (the engine refuses to spawn QA
+        without one); no '**'/repo-root glob; every entry in the quickfix SAFE
+        glob subset (an uncompilable entry could never be enforced);
+      * do_not_touch is REQUIRED + non-empty for a flow charter: it is the
+        charter's DECLARED functional-code protected surface and MUST cover the
+        product's functional source roots (src/**, app/**, lib/** … as
+        applicable). "Can't infer functional dirs" is thereby converted into
+        "must declare them" — a flow charter with no declared functional
+        surface does not validate (rule qa_do_not_touch_required);
+      * COMPLETE glob-intersection (_globs_intersect — segment/character
+        product automaton, exact for the safe subset, so crossing patterns like
+        src/a* × src/*b ARE caught) between every allowlist entry and (a) every
+        do_not_touch entry, (b) the ANCHORED flow-artifact surfaces
+        (docs/plans/**, .orchestrator/flow/**) ⇒ ERROR;
+      * the framework's quickfix baseline policy mandatory_surfaces
+        (governance/quickfix-protected-surfaces.policy.yaml; fail-closed ERROR
+        if unreadable) are ANY-DEPTH patterns ('**/schemas/**' protects every
+        schemas dir at every depth), so they are checked with the SOUND
+        containment detector (_globs_overlap: either glob matches the other's
+        minimal witness) — full intersection against an any-depth pattern would
+        condemn EVERY recursive allowlist entry (e2e/** ∩ **/schemas/** at
+        e2e/schemas/x), which the runtime guard already covers path-by-path.
 
-    HONEST LIMIT (for G2 to record in flow-governance.md): an arbitrary
-    "functional code directory" is NOT mechanically inferable, so this static
-    check is exactly against the DECLARED surfaces above — an allowlist glob
-    over an UNDECLARED functional dir passes here and is caught at runtime by
-    the per-round quickfix.guard over the actually-touched paths. The
-    witness-based intersection flags containment either way + identical trees;
-    it deliberately ignores deep synthetic crossings (see _globs_overlap)."""
+    RUNTIME NOTE for cluster D (the engine's QA round guard): guard.check MUST
+    pass qa.do_not_touch into ProtectedSurfaces (alongside the quickfix policy +
+    the flow-artifact surfaces + the engine report-dir glob) so the runtime
+    enforcement matches this static declaration exactly.
+
+    HONEST LIMIT (for G2 to record in flow-governance.md): the static layer is
+    exact over the DECLARED surfaces (do_not_touch + flow artifacts) and
+    containment-sound over the any-depth framework policy; writes into paths
+    only expressible at runtime (deep crossings, undeclared dirs) are the
+    per-round quickfix.guard's territory over the actually-touched paths."""
     tooling = charter.get("tooling")
     qa = tooling.get("qa") if isinstance(tooling, dict) else None
     if not isinstance(qa, dict):
@@ -2049,7 +2140,36 @@ def _check_qa_write_allowlist(charter: dict, report: Report) -> None:
                 f"unenforceable allowlist entry is rejected fail-closed",
                 f"{base}[{idx}]",
             )
-    # --- DECLARED protected surfaces: quickfix baseline ∪ flow artifacts. -----
+    # --- do_not_touch: the REQUIRED declared functional surface (R2 P0-1). ----
+    dnt = qa.get("do_not_touch")
+    dnt_compiled: list[str] = []
+    if not isinstance(dnt, list) or not dnt:
+        report.error(
+            "qa_do_not_touch_required",
+            f"tooling.qa.do_not_touch MUST be a non-empty array of globs (got "
+            f"{dnt!r}); it is the charter's DECLARED functional-code protected "
+            f"surface — declare the product's functional source roots (e.g. "
+            f"src/**, app/**, lib/**) so QA can never be allowlisted into them "
+            f"(flow PLAN §4.4 / Codex G1-R2 P0-1: undeclarable is not "
+            f"unprotected — it is undeclared, and undeclared does not validate)",
+            "tooling.qa.do_not_touch",
+        )
+    else:
+        for raw in dnt:
+            g = _norm_glob(raw)
+            if not g:
+                continue
+            try:
+                Glob(g)  # grammar gate: the runtime guard must be able to enforce it
+                dnt_compiled.append(g)
+            except GlobError as exc:
+                report.error(
+                    "qa_write_allowlist",
+                    f"tooling.qa.do_not_touch entry {raw!r} is not in the safe "
+                    f"glob subset the runtime guard enforces ({exc})",
+                    "tooling.qa.do_not_touch",
+                )
+    # --- framework baseline (any-depth policy patterns → containment check). --
     protected_pairs, load_err = _load_baseline_protected_globs()
     if load_err:
         report.error(
@@ -2065,22 +2185,6 @@ def _check_qa_write_allowlist(charter: dict, report: Report) -> None:
             protected.append((sid, pat, Glob(pat)))
         except GlobError:  # pragma: no cover - the shipped policy is safe-subset
             continue
-    dnt = qa.get("do_not_touch")
-    dnt_compiled: list[tuple[str, Glob]] = []
-    if isinstance(dnt, list):
-        for raw in dnt:
-            g = _norm_glob(raw)
-            if not g:
-                continue
-            try:
-                dnt_compiled.append((g, Glob(g)))
-            except GlobError as exc:
-                report.error(
-                    "qa_write_allowlist",
-                    f"tooling.qa.do_not_touch entry {raw!r} is not in the safe "
-                    f"glob subset the runtime guard enforces ({exc})",
-                    "tooling.qa.do_not_touch",
-                )
     for idx, g, glob in compiled:
         for sid, pat, pglob in protected:
             if _globs_overlap(glob, pglob):
@@ -2092,14 +2196,27 @@ def _check_qa_write_allowlist(charter: dict, report: Report) -> None:
                     f"surface (flow PLAN §4.4 / Codex G1-R1 P0-1)",
                     f"{base}[{idx}]",
                 )
-        for dpat, dglob in dnt_compiled:
-            if _globs_overlap(glob, dglob):
+        # ANCHORED surfaces (charter-declared + flow artifacts): COMPLETE
+        # intersection — exact, so star-crossing patterns are caught (R2 P0-1).
+        for sid, pat in _FLOW_PROTECTED_SURFACES:
+            if _globs_intersect(g, pat):
+                report.error(
+                    "qa_write_allowlist",
+                    f"tooling.qa.write_allowlist[{idx}] = {g!r} intersects the "
+                    f"flow artifact surface '{sid}' ({pat!r}); the QA allowlist "
+                    f"may never authorize writes into the signed PLAN / flow "
+                    f"engine state (flow PLAN §4.4)",
+                    f"{base}[{idx}]",
+                )
+        for dpat in dnt_compiled:
+            if _globs_intersect(g, dpat):
                 report.error(
                     "qa_write_allowlist",
                     f"tooling.qa.write_allowlist[{idx}] = {g!r} intersects "
-                    f"tooling.qa.do_not_touch entry {dpat!r} (semantic glob "
-                    f"intersection, not string equality); an entry cannot be "
-                    f"simultaneously writable and forbidden (flow PLAN §5.3)",
+                    f"tooling.qa.do_not_touch entry {dpat!r} (COMPLETE semantic "
+                    f"glob intersection — some path matches both); an entry "
+                    f"cannot be simultaneously writable and forbidden "
+                    f"(flow PLAN §5.3 / Codex G1-R2 P0-1)",
                     f"{base}[{idx}]",
                 )
 
