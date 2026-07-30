@@ -1,0 +1,137 @@
+"""Shared hermetic fixtures for the flow Cluster-A chassis tests: temp git
+repos, a deterministic injectable clock, minimal flow charters, and
+flow-checkpoint-decision authoring. No network, no real adapters, no wall
+clock."""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+from datetime import datetime, timedelta, timezone
+from typing import Any, Optional
+
+_TESTS_DIR = os.path.dirname(os.path.abspath(__file__))
+_FLOW_DIR = os.path.dirname(_TESTS_DIR)
+_ENGINE_KIT_DIR = os.path.dirname(_FLOW_DIR)
+_REPO_ROOT = os.path.dirname(_ENGINE_KIT_DIR)
+if _ENGINE_KIT_DIR not in sys.path:
+    sys.path.insert(0, _ENGINE_KIT_DIR)
+
+from flow.engine import compute_decision_digest  # noqa: E402
+
+GIT_ID = ("-c", "user.name=flow-test", "-c", "user.email=flow-test@example.com")
+
+
+def git(repo: str, *args: str) -> str:
+    proc = subprocess.run(["git", "-C", repo, *GIT_ID, *args],
+                          capture_output=True, text=True, check=True)
+    return proc.stdout
+
+
+def make_git_repo(root: str, name: str = "repo") -> str:
+    """A real temp git repo on branch `main` with one tracked file + commit."""
+    repo = os.path.join(root, name)
+    os.makedirs(os.path.join(repo, "src"), exist_ok=True)
+    git_out = subprocess.run(["git", "-C", repo, "init", "-q", "-b", "main"],
+                             capture_output=True, text=True)
+    if git_out.returncode != 0:  # very old git without -b
+        subprocess.run(["git", "-C", repo, "init", "-q"], check=True)
+        subprocess.run(["git", "-C", repo, "checkout", "-q", "-b", "main"],
+                       check=False)
+    with open(os.path.join(repo, "src", "app.py"), "w", encoding="utf-8") as fh:
+        fh.write("print('v1')\n")
+    with open(os.path.join(repo, "README.md"), "w", encoding="utf-8") as fh:
+        fh.write("# fixture\n")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "init")
+    return repo
+
+
+class FakeClock:
+    """Deterministic injectable clock: every call advances 1s (monotone,
+    duplicate-free timestamps for ledger/checkpoint filenames); tests jump
+    wall-clock time explicitly via advance()."""
+
+    def __init__(self) -> None:
+        self._t = datetime(2026, 7, 30, 0, 0, 0, tzinfo=timezone.utc)
+
+    def __call__(self) -> str:
+        self._t += timedelta(seconds=1)
+        return self._t.isoformat(timespec="seconds").replace("+00:00", "Z")
+
+    def advance(self, *, minutes: float = 0, seconds: float = 0) -> None:
+        self._t += timedelta(minutes=minutes, seconds=seconds)
+
+
+def flow_charter(**over: Any) -> dict:
+    """Minimal ENGINE-LEVEL flow charter (the CLI-level validator fixture is
+    the shipped template; the engine only requires orchestration_mode + tooling
+    routing)."""
+    charter = {
+        "orchestration_mode": "flow",
+        "mission": {"id": "FLOW-T-1", "goal": "test goal"},
+        "budget": {"max_wall_clock_minutes": 480},
+        "tooling": {
+            "plan": {"harness": "mock", "provider": "mock", "model": "m-plan"},
+            "plan_review": {"harness": "mock", "provider": "mock",
+                            "model": "m-review"},
+            "deliver": {"harness": "mock", "provider": "mock",
+                        "model": "m-deliver"},
+            "qa": {"harness": "mock", "provider": "mock", "model": "m-qa"},
+            "eval": {"cmd": "true"},
+        },
+    }
+    charter.update(over)
+    return charter
+
+
+def valid_plan_verdict(round_n: int = 1) -> dict:
+    return {
+        "schema": "flow-plan-verdict@1",
+        "round": round_n,
+        "plan_markdown": "# Plan\n\nDo the thing.\n",
+        "scope": {"do_not_touch": ["src/**"]},
+    }
+
+
+def write_requirement(root: str) -> str:
+    path = os.path.join(root, "requirement.md")
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write("# Requirement\n\nShip the thing.\n")
+    return path
+
+
+def write_decision(path: str, flow_id: str, halt: dict, kind: str, *,
+                   action_fields: Optional[dict] = None,
+                   checkpoint_id: Optional[str] = None,
+                   checkpoint_digest: Optional[str] = None,
+                   note: Optional[str] = None,
+                   signed_at: str = "2026-07-30T09:00:00Z") -> dict:
+    """Author a schema-valid flow-checkpoint-decision file bound to the live
+    pause (or to explicit override targets, for the stale/mismatch tests)."""
+    action: dict = {"kind": kind}
+    if kind in ("abort", "re_scope", "no_ship"):
+        action.setdefault("rationale", "test rationale")
+    action.update(action_fields or {})
+    decision = {
+        "schema": "flow-checkpoint-decision@1",
+        "flow_id": flow_id,
+        "checkpoint_id": checkpoint_id or halt["checkpoint_id"],
+        "checkpoint_digest": checkpoint_digest or halt["checkpoint_digest"],
+        "action": action,
+        "signer": "flow-test-human",
+        "signed_at": signed_at,
+    }
+    if note is not None:
+        decision["note"] = note
+    decision["decision_digest"] = compute_decision_digest(decision)
+    with open(path, "w", encoding="utf-8") as fh:
+        json.dump(decision, fh, indent=2, sort_keys=True)
+    return decision
+
+
+def read_state_json(run_dir: str) -> dict:
+    with open(os.path.join(run_dir, "state.json"), "r", encoding="utf-8") as fh:
+        return json.load(fh)
