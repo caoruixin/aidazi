@@ -96,6 +96,67 @@ def valid_plan_verdict(round_n: int = 1) -> dict:
     }
 
 
+# --------------------------------------------------------------------------- #
+# Cluster B canned-verdict builders (plan loop / signoff tests).
+# --------------------------------------------------------------------------- #
+def finding(fid: str, severity: str = "P1", *,
+            evidence: tuple = ("docs/x.md:10",), **over: Any) -> dict:
+    f = {"id": fid, "severity": severity, "evidence": list(evidence),
+         "rationale": f"rationale for {fid}", "claim_verified": True,
+         "category": "correctness"}
+    f.update(over)
+    return f
+
+
+def plan_verdict(round_n: int, *, requested: Optional[list] = None,
+                 responses: Optional[list] = None,
+                 respond_to: Optional[list] = None,
+                 locked: Optional[list] = None,
+                 do_not_touch: Optional[list] = None,
+                 not_delivered: Optional[list] = None,
+                 plan_markdown: Optional[str] = None) -> dict:
+    """A schema-valid flow-plan-verdict. ``respond_to`` is sugar: finding ids
+    → responses_to_findings entries (RN coverage)."""
+    v: dict = {
+        "schema": "flow-plan-verdict@1",
+        "round": round_n,
+        "plan_markdown": plan_markdown or f"# Plan v{round_n}\n\nDo the thing "
+                                          f"(revision {round_n}).\n",
+        "scope": {"do_not_touch": list(do_not_touch or ["src/legacy/**"]),
+                  **({"deliberately_not_delivered": list(not_delivered)}
+                     if not_delivered is not None else {})},
+    }
+    if locked is not None:
+        v["locked_decisions"] = list(locked)
+    if requested is not None:
+        v["requested_skills"] = list(requested)
+    entries = list(responses or [])
+    for fid in respond_to or []:
+        entries.append({"finding_id": fid,
+                        "response": f"revision addresses {fid}"})
+    if entries:
+        v["responses_to_findings"] = entries
+    return v
+
+
+def review_verdict(round_n: int, findings: list, *,
+                   decision: Optional[str] = None,
+                   blocking: Optional[int] = None) -> dict:
+    """A schema-valid flow-plan-review-verdict; decision/blocking default to
+    the values CONSISTENT with the findings (tests override to build the
+    mismatch/gate cases)."""
+    derived = sum(1 for f in findings if f.get("severity") in ("P0", "P1"))
+    return {
+        "schema": "flow-plan-review-verdict@1",
+        "round": round_n,
+        "decision": decision if decision is not None
+        else ("pass" if derived == 0 else "fail"),
+        "blocking_count": blocking if blocking is not None else derived,
+        "summary": f"review round {round_n}",
+        "findings": list(findings),
+    }
+
+
 def write_requirement(root: str) -> str:
     path = os.path.join(root, "requirement.md")
     with open(path, "w", encoding="utf-8") as fh:

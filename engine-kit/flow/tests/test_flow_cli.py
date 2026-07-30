@@ -107,7 +107,12 @@ class ExitCodeContractTests(CliTestBase):
         self.assertEqual(self.state_json("cli-2")["halt"]["halt_resume_state"],
                          "")
 
-    def test_decision_proceed_routes_then_cluster_b_stub_is_rc1(self):
+    def test_decision_proceed_dispatches_plan_spawn_fail_closed(self):
+        # Cluster B wires the REAL plan_pending handler into the CLI path: a
+        # proceed now dispatches the first plan spawn. With no canned mock
+        # response the adapter fails ⇒ deliver_gate_hard_fail checkpoint (the
+        # spawn hard-fault route, flow-loop.md §4.3 #6) — a recorded human
+        # pause (rc10), never a silent pass.
         ch = self.charter_file()
         _main(["--charter", ch, "--repo-dir", self.repo,
                "--requirement", self.requirement, "--flow-id", "cli-3"])
@@ -116,12 +121,14 @@ class ExitCodeContractTests(CliTestBase):
         write_decision(dp, "cli-3", halt, "proceed")
         rc, out = _main(["--charter", ch, "--repo-dir", self.repo,
                          "--flow-id", "cli-3", "--decision", dp])
-        self.assertEqual(rc, EXIT_ERROR)  # plan_pending handler = Cluster B
-        self.assertIn("HARD FAIL", out)
-        self.assertIn("Cluster B", out)
-        # the decision WAS ingested + applied before the stub was reached
+        self.assertEqual(rc, EXIT_PAUSED)
+        self.assertIn("deliver_gate_hard_fail", out)
         st = self.state_json("cli-3")
-        self.assertEqual(st["state"], STATE_PLAN_PENDING)
+        self.assertEqual(st["state"], "halted")
+        self.assertEqual(st["halt"]["checkpoint_id"], "deliver_gate_hard_fail")
+        self.assertEqual(st["halt"]["halt_resume_state"], STATE_PLAN_PENDING)
+        self.assertEqual(st["spawn_count"], 1)  # the plan spawn WAS dispatched
+        # the decision WAS ingested + applied before the spawn was reached
         self.assertEqual(st["decision_journal"][0]["phase"], "consumed")
 
     def test_resume_while_paused_is_rc10_again(self):
@@ -166,12 +173,41 @@ class InvalidInputTests(CliTestBase):
                        "--requirement", self.requirement])
         self.assertEqual(rc, EXIT_INVALID)
 
-    def test_sign_plan_routes_to_cluster_b_error(self):
+    def test_sign_plan_without_flow_id_rejected(self):
         ch = self.charter_file()
         rc, out = _main(["--charter", ch, "--repo-dir", self.repo,
                          "--sign-plan"])
         self.assertEqual(rc, EXIT_INVALID)
-        self.assertIn("Cluster B", out)
+        self.assertIn("--flow-id", out)
+
+    def test_sign_plan_on_missing_run_home_rejected(self):
+        ch = self.charter_file()
+        rc, out = _main(["--charter", ch, "--repo-dir", self.repo,
+                         "--sign-plan", "--flow-id", "no-such-flow"])
+        self.assertEqual(rc, EXIT_INVALID)
+        self.assertIn("REFUSED", out)
+
+    def test_sign_plan_cannot_combine_with_resume_or_requirement(self):
+        ch = self.charter_file()
+        rc, out = _main(["--charter", ch, "--repo-dir", self.repo,
+                         "--sign-plan", "--flow-id", "cli-s", "--resume"])
+        self.assertEqual(rc, EXIT_INVALID)
+        self.assertIn("discrete signing act", out)
+        rc, out = _main(["--charter", ch, "--repo-dir", self.repo,
+                         "--sign-plan", "--flow-id", "cli-s",
+                         "--requirement", self.requirement])
+        self.assertEqual(rc, EXIT_INVALID)
+        self.assertIn("discrete signing act", out)
+
+    def test_sign_plan_refused_at_mission_start_pause(self):
+        ch = self.charter_file()
+        _main(["--charter", ch, "--repo-dir", self.repo,
+               "--requirement", self.requirement, "--flow-id", "cli-sp"])
+        rc, out = _main(["--charter", ch, "--repo-dir", self.repo,
+                         "--sign-plan", "--flow-id", "cli-sp"])
+        self.assertEqual(rc, EXIT_INVALID)
+        self.assertIn("REFUSED", out)
+        self.assertIn("plan_signoff", out)
 
     def test_sign_ship_routes_to_cluster_d_error(self):
         ch = self.charter_file()

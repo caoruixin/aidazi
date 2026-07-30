@@ -118,6 +118,18 @@ def _maximal_state() -> FlowState:
         eval_retry_used=True,
         plan_doc={"path": "docs/plans/flow-rt-1/PLAN.md", "sha256": "3" * 64,
                   "version": 2},
+        skill_grant={"requested": ["writing-plans", "made-up"],
+                     "accepted": ["writing-plans"],
+                     "rejected": [{"id": "made-up",
+                                   "reason": "not in the closed catalog"}]},
+        plan_loop={"rounds_since_new_finding": 1,
+                   "reviews_committed": 3,
+                   "window_baseline_round": 0,
+                   "window_budget": 8,
+                   "re_scope_guidance": "cut the exporter",
+                   "last_review_verdict": {
+                       "path": "audit/transcripts/0004__plan_review__output.json",
+                       "sha256": "5" * 64}},
         pre_deliver_baseline=_fp(),
         qa_round_baseline=_fp(head_oid="9" * 40),
         signoff_ref="signoff/plan-signoff.json",
@@ -154,7 +166,8 @@ class FlowStateRoundTripTests(unittest.TestCase):
 
     def test_optional_fields_are_conditionally_emitted(self):
         d = _minimal_state(updated_at="t").to_dict()
-        for absent in ("eval_retry_used", "plan_doc", "pre_deliver_baseline",
+        for absent in ("eval_retry_used", "plan_doc", "skill_grant",
+                       "plan_loop", "pre_deliver_baseline",
                        "qa_round_baseline", "signoff_ref", "in_flight_op",
                        "halt", "budget", "audit_chain_head"):
             self.assertNotIn(absent, d)
