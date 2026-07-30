@@ -1,10 +1,11 @@
-"""Cluster B tests — flow.prompts: byte-exact golden fixtures for the four
+"""Cluster B/C tests — flow.prompts: byte-exact golden fixtures for the four
 Cluster-B projections (plan R1, plan RN-with-ledger, plan-review R1,
-plan-review RN-with-history) + drift guards (the pinned severity rubric is the
-single source in BOTH prompts — TODO-G2 repoints it at flow-governance.md when
-that lands; the projections carry their schema output contracts and the
-finding-id stability contract). Pure-function tests: no engine, no I/O beyond
-reading the checked-in fixtures."""
+plan-review RN-with-history) plus the Cluster-C deliver projections (initial
+deliver, eval-retry-with-tail) + drift guards (the pinned severity rubric is
+the single source in the review prompts — TODO-G2 repoints it at
+flow-governance.md when that lands; the projections carry their schema output
+contracts and the finding-id stability contract). Pure-function tests: no
+engine, no I/O beyond reading the checked-in fixtures."""
 
 import os
 import sys
@@ -111,11 +112,40 @@ def build_review_rn() -> str:
         locked_decisions=LOCKED)
 
 
+PLAN_DOC = {"path": "docs/plans/flow-g-1/PLAN.md", "sha256": "c" * 64,
+            "version": 3}
+EVAL_CMD = 'cd "$EVAL_REPO_DIR" && pytest -q'
+
+
+def build_deliver_initial() -> str:
+    return prompts.project_deliver_prompt(
+        flow_id="flow-g-1", mission=MISSION, plan_doc=PLAN_DOC,
+        locked_decisions=LOCKED,
+        do_not_touch=("src/legacy/**",),
+        deliberately_not_delivered=("dark mode",),
+        eval_cmd=EVAL_CMD,
+        granted_skills=("writing-plans",))
+
+
+def build_deliver_retry() -> str:
+    return prompts.project_deliver_prompt(
+        flow_id="flow-g-1", mission=MISSION, plan_doc=PLAN_DOC,
+        locked_decisions=LOCKED,
+        do_not_touch=("src/legacy/**",),
+        deliberately_not_delivered=("dark mode",),
+        eval_cmd=EVAL_CMD,
+        granted_skills=("writing-plans",),
+        eval_retry_context="FAILED tests/test_widget.py::test_import - "
+                           "KeyError: 'idempotency_key'\n1 failed, 41 passed")
+
+
 GOLDENS = {
     "plan-r1.md": build_plan_r1,
     "plan-rn-ledger.md": build_plan_rn,
     "plan-review-r1.md": build_review_r1,
     "plan-review-rn-history.md": build_review_rn,
+    "deliver-initial.md": build_deliver_initial,
+    "deliver-eval-retry.md": build_deliver_retry,
 }
 
 
@@ -180,6 +210,36 @@ class DriftGuardTests(unittest.TestCase):
             self.assertIn("requested_skills ⊆ catalog", built)
             self.assertIn("writing-plans", built)  # the catalog index
         self.assertIn("made-up", build_plan_rn())  # rejected footer surfaced
+
+    def test_deliver_prompt_carries_the_scope_and_gate_contract(self):
+        for built in (build_deliver_initial(), build_deliver_retry()):
+            self.assertIn('"schema": "flow-deliver-verdict@1"', built)
+            for field in ('"gates"', '"e2e_smoke"', '"commit_refs"',
+                          '"known_not_done"', '"blocked"'):
+                self.assertIn(field, built)
+            # signed PLAN pointer + sha + version — never an embedded copy.
+            self.assertIn("docs/plans/flow-g-1/PLAN.md", built)
+            self.assertIn("c" * 64, built)
+            self.assertIn("v3", built)
+            # projected envelope + engine-side gates.
+            self.assertIn("src/legacy/**", built)
+            self.assertIn("dark mode", built)
+            self.assertIn("use sqlite", built)
+            self.assertIn(EVAL_CMD, built)
+            self.assertIn("EXACTLY ONCE", built)   # ONE bounded live e2e
+            self.assertIn("feat(<scope>)", built)  # commit convention
+            self.assertIn("writing-plans", built)  # granted-skills note
+        # the retry variant carries the REAL failure tail; the initial doesn't.
+        self.assertIn("SINGLE bounded retry", build_deliver_retry())
+        self.assertIn("KeyError: 'idempotency_key'", build_deliver_retry())
+        self.assertNotIn("SINGLE bounded retry", build_deliver_initial())
+
+    def test_deliver_prompt_qa_round_context_is_projected_verbatim(self):
+        ctx = "## QA round context (triage)\n- QA-1 [P0] open: fix the import"
+        built = prompts.project_deliver_prompt(
+            flow_id="flow-g-1", mission=MISSION, plan_doc=PLAN_DOC,
+            eval_cmd=EVAL_CMD, qa_round_context=ctx)
+        self.assertIn(ctx, built)
 
     def test_rn_prompts_carry_history_and_discipline(self):
         rn = build_plan_rn()

@@ -157,6 +157,56 @@ def review_verdict(round_n: int, findings: list, *,
     }
 
 
+# --------------------------------------------------------------------------- #
+# Cluster C canned-verdict builders (deliver tests).
+# --------------------------------------------------------------------------- #
+def deliver_verdict(commit_refs: list, *, summary: str = "delivered",
+                    gates: Optional[list] = None,
+                    e2e: Optional[dict] = None,
+                    known_not_done: Optional[list] = None,
+                    blocked: Optional[str] = None) -> dict:
+    """A schema-valid flow-deliver-verdict (``blocked`` is the reason string
+    for the blocked variant — commit_refs may then be empty)."""
+    v: dict = {
+        "schema": "flow-deliver-verdict@1",
+        "summary": summary,
+        "gates": gates if gates is not None else [
+            {"name": "pytest", "status": "pass", "output_tail": "1 passed"}],
+        "e2e_smoke": e2e if e2e is not None else {
+            "performed": False, "description": "no live-runnable surface"},
+        "commit_refs": list(commit_refs),
+        "known_not_done": list(known_not_done or []),
+    }
+    if blocked is not None:
+        v["blocked"] = {"reason": blocked}
+    return v
+
+
+def committing_deliver(repo: str, files: dict, *,
+                       msg: str = "feat(x): deliver",
+                       leave_dirty: Optional[dict] = None,
+                       **verdict_over: Any):
+    """A CALLABLE canned deliver response: writes+commits ``files`` (path →
+    content) in ``repo`` at spawn time, optionally leaves ``leave_dirty``
+    paths uncommitted, and returns a verdict citing the real commit sha."""
+    def _spawn(role: str, prompt: str, schema: dict) -> dict:
+        for rel, content in files.items():
+            full = os.path.join(repo, rel)
+            os.makedirs(os.path.dirname(full) or repo, exist_ok=True)
+            with open(full, "w", encoding="utf-8") as fh:
+                fh.write(content)
+        git(repo, "add", "-A")
+        git(repo, "commit", "-q", "-m", msg)
+        sha = git(repo, "rev-parse", "HEAD").strip()
+        for rel, content in (leave_dirty or {}).items():
+            full = os.path.join(repo, rel)
+            os.makedirs(os.path.dirname(full) or repo, exist_ok=True)
+            with open(full, "w", encoding="utf-8") as fh:
+                fh.write(content)
+        return deliver_verdict([sha], **verdict_over)
+    return _spawn
+
+
 def write_requirement(root: str) -> str:
     path = os.path.join(root, "requirement.md")
     with open(path, "w", encoding="utf-8") as fh:

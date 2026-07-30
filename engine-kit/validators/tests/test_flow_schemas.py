@@ -184,6 +184,23 @@ class FlowStateTests(unittest.TestCase):
                          post_fingerprint=_fingerprint())])]
         self.assertEqual(_errors("flow-state.schema.json", s), [])
 
+    # ---- Cluster C: engine_effects (the engine-initiated effect journal) ----
+    def test_engine_effects_accepts_effect_entries_same_discipline(self):
+        s = self._state()
+        s["engine_effects"] = [
+            self._effect(action_kind="plan_audit_commit"),
+            self._effect(idempotency_key="k2",
+                         action_kind="plan_audit_commit", status="done",
+                         post_fingerprint=_fingerprint())]
+        self.assertEqual(_errors("flow-state.schema.json", s), [])
+        # The done-requires-post-fingerprint discipline applies here too.
+        s["engine_effects"] = [self._effect(status="done",
+                                            post_fingerprint=None)]
+        self.assertTrue(_errors("flow-state.schema.json", s))
+
+    def test_engine_effects_absent_is_valid(self):
+        self.assertEqual(_errors("flow-state.schema.json", self._state()), [])
+
     @staticmethod
     def _canonicalize(subtree) -> str:
         # Machine-shape identity: annotations (title/description/$comment/
@@ -413,6 +430,26 @@ class DeliverVerdictTests(unittest.TestCase):
         v["e2e_smoke"] = {"performed": False,
                           "description": "no runnable UI in this delivery"}
         self.assertEqual(_errors("flow-deliver-verdict.schema.json", v), [])
+
+    # ---- Cluster C: the blocked variant (additive) --------------------------
+    def test_blocked_verdict_may_return_empty_commit_refs(self):
+        v = self._verdict()
+        v["blocked"] = {"reason": "the batch API is unreachable"}
+        v["commit_refs"] = []
+        v["gates"] = []
+        self.assertEqual(_errors("flow-deliver-verdict.schema.json", v), [])
+
+    def test_blocked_requires_a_reason(self):
+        v = self._verdict()
+        v["blocked"] = {}
+        self.assertTrue(_errors("flow-deliver-verdict.schema.json", v))
+
+    def test_non_blocked_empty_commit_refs_still_rejected(self):
+        # the pre-Cluster-C guarantee is unchanged for non-blocked verdicts
+        # (test_commit_refs_required_nonempty covers the same path).
+        v = self._verdict()
+        v["commit_refs"] = []
+        self.assertTrue(_errors("flow-deliver-verdict.schema.json", v))
 
 
 class QaVerdictTests(unittest.TestCase):

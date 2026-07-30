@@ -137,6 +137,15 @@ def _maximal_state() -> FlowState:
             attempt_id="flow-rt-1-a0007", role="deliver",
             pre_spawn_fingerprint=_fp(), started_at="2026-07-30T00:00:05Z"),
         decision_journal=[entry],
+        # Cluster C: the engine-initiated effect journal (PLAN audit commit).
+        engine_effects=[EffectJournalEntry(
+            idempotency_key="plan_audit_commit:flow-rt-1:v2:" + "3" * 16,
+            action_kind="plan_audit_commit",
+            payload={"paths": ["docs/plans/flow-rt-1/PLAN.md"],
+                     "plan_sha256": "3" * 64, "version": 2,
+                     "parent": "a" * 40},
+            pre_fingerprint=_fp(), status=EFFECT_DONE,
+            post_fingerprint=_fp())],
         halt={"checkpoint_id": "inflight_recovery",
               "checkpoint_digest": "e" * 64,
               "checkpoint_path": "checkpoints/x.md",

@@ -4,10 +4,10 @@ blocking counts, dry-stop / threshold-8 / same-P0-streak nonconvergence
 triggers + their decision kinds), the skill self-selection flow (closed
 catalog, cap 4, role compatibility, grant mounting + QA independence), PLAN
 document materialization, ledger persistence/schema-validity, and the offline
-Cluster-B milestone proof (--requirement fresh start → plan rounds →
-plan_signoff rc10 → --sign-plan → resume → deliver stub boundary) at the CLI
-surface. Hermetic: MockAdapter canned multi-round verdicts, temp git repos,
-injected clock."""
+Cluster-B+C milestone proof (--requirement fresh start → plan rounds →
+plan_signoff rc10 → --sign-plan → resume → REAL deliver → qa_pending stub
+boundary) at the CLI surface. Hermetic: MockAdapter canned multi-round
+verdicts, temp git repos, injected clock."""
 
 import json
 import os
@@ -37,10 +37,11 @@ from flow.ledger import (  # noqa: E402
 from flow.plan_loop import (  # noqa: E402
     CHECKPOINT_PLAN_REVIEW_NONCONVERGENCE, PlanLoop)
 from flow.state import (  # noqa: E402
-    STATE_DELIVER_PENDING, STATE_HALTED, STATE_PLAN_PENDING,
+    STATE_HALTED, STATE_PLAN_PENDING,
     STATE_PLAN_REVIEW_PENDING, STATE_PLAN_SIGNOFF_PENDING, FlowHardFail)
 from _flow_test_support import (  # noqa: E402
     FakeClock,
+    committing_deliver,
     finding,
     flow_charter,
     make_git_repo,
@@ -625,9 +626,11 @@ class LedgerUnitTests(unittest.TestCase):
 
 
 class MilestoneProofTests(PlanLoopTestBase):
-    """The Cluster B offline milestone (验证点: 需求→收敛→人签, 全离线) at the
-    CLI surface: --requirement fresh start → plan rounds → plan_signoff rc10 →
-    --sign-plan → --resume reaching the deliver_pending stub boundary."""
+    """The Cluster B+C offline milestone (验证点: 需求→收敛→人签→deliver, 全
+    离线) at the CLI surface: --requirement fresh start → plan rounds →
+    plan_signoff rc10 → --sign-plan → --resume through the REAL deliver step
+    (engine PLAN audit commit → deliver spawn → scope 闸 → eval 门 → QA
+    baseline) to the qa_pending stub boundary (Cluster D)."""
 
     TEMPLATE = os.path.join(_REPO_ROOT, "templates", "flow",
                             "mission-charter.flow.yaml")
@@ -639,10 +642,18 @@ class MilestoneProofTests(PlanLoopTestBase):
 
         with open(self.TEMPLATE, encoding="utf-8") as fh:
             charter = yaml.safe_load(fh)
+        # The template's eval gate runs `npm test`; the milestone repo has no
+        # npm — pin a hermetic repo-anchored check that PROVES the eval CWD
+        # contract end-to-end (it only passes because $EVAL_REPO_DIR anchors
+        # the delivered file; the CWD itself is the artifacts dir).
+        charter["tooling"]["eval"]["cmd"] = (
+            'cd "$EVAL_REPO_DIR" && test -f feature.txt')
         charter_path = os.path.join(self.tmp, "charter.yaml")
         with open(charter_path, "w", encoding="utf-8") as fh:
             yaml.safe_dump(charter, fh, sort_keys=False)
         canned = convergence_canned(1)  # FAIL×1 → PASS (two plan rounds)
+        canned[("deliver", 0)] = committing_deliver(
+            self.repo, {"feature.txt": "delivered\n"})
 
         real_builder = cli.build_flow_adapters
 
@@ -688,15 +699,41 @@ class MilestoneProofTests(PlanLoopTestBase):
         with open(signoff_path, encoding="utf-8") as fh:
             self.assertEqual(json.load(fh)["signer"], "cli-human")
 
-        # 4. --resume: freshness gate passes → deliver_pending stub boundary
-        #    (Cluster C) — the state advance IS persisted before the stub.
+        # 4. --resume: freshness gate passes → REAL deliver step (Cluster C:
+        #    PLAN audit commit → deliver spawn → scope 闸 → eval 门 → QA
+        #    round-1 baseline) → qa_pending stub boundary (Cluster D) — the
+        #    state advance IS persisted before the stub.
         rc, out = run_cli(base + ["--resume"])
         self.assertEqual(rc, 1)
         self.assertIn("HARD FAIL", out)
-        self.assertIn("Cluster C", out)
+        self.assertIn("Cluster D", out)
         st = read_state_json(self.run_dir)
-        self.assertEqual(st["state"], STATE_DELIVER_PENDING)
+        self.assertEqual(st["state"], "qa_pending")
         self.assertEqual(st["signoff_ref"], "signoff.json")
+        # The engine PLAN audit commit precedes the deliver commit.
+        import subprocess as _sp
+        log = _sp.run(["git", "-C", self.repo, "log", "--format=%s"],
+                      capture_output=True, text=True, check=True).stdout
+        subjects = log.strip().splitlines()
+        self.assertEqual(len(subjects), 3)  # deliver, PLAN audit, init
+        self.assertIn("feat", subjects[0])
+        self.assertIn("docs(flow): PLAN audit commit", subjects[1])
+        # QA round-1 baseline recorded off the clean delivered HEAD.
+        head = _sp.run(["git", "-C", self.repo, "rev-parse", "HEAD"],
+                       capture_output=True, text=True, check=True).stdout
+        self.assertEqual(st["qa_round_baseline"]["head_oid"], head.strip())
+        self.assertTrue(st["pre_deliver_baseline"])
+        # Eval evidence captured under the run home; audit chain stays green.
+        eval_runs = [e for e in self.audit_events_cli()
+                     if e.get("type") == "flow_eval_run"]
+        self.assertEqual([e["payload"]["ok"] for e in eval_runs], [True])
+        ledger_path = os.path.join(self.run_dir, "audit",
+                                   "flow-cli-b-1.jsonl")
+        self.assertTrue(audit_log.verify_chain(ledger_path).ok)
+
+    def audit_events_cli(self) -> list:
+        path = os.path.join(self.run_dir, "audit", "flow-cli-b-1.jsonl")
+        return list(audit_log.read_events(path))
 
 
 if __name__ == "__main__":
