@@ -335,6 +335,14 @@ class HappyPathTests(DeliverTestBase):
         # State on disk round-trips the extended schema.
         self.assertEqual(read_state_json(self.run_dir)["state"], "qa_pending")
 
+        # C-P1-2: the engine-materialized manifest is recorded per-file.
+        files = read_state_json(self.run_dir)["plan_doc"]["files"]
+        self.assertEqual(set(files),
+                         {f"docs/plans/{FLOW_ID}/PLAN.md",
+                          f"docs/plans/{FLOW_ID}/PLAN.v1.md"})
+        for sha in files.values():
+            self.assertRegex(sha, r"^[0-9a-f]{64}$")
+
     def test_deliver_entry_is_idempotent_across_reload(self):
         eng = self.signed_engine({("deliver", 0): self.deliver_ok()})
         self.drive_to_qa_stub(eng)
@@ -362,7 +370,8 @@ class PlanAuditCommitTests(DeliverTestBase):
         self.assertEqual(halt["halt_resume_state"], STATE_DELIVER_PENDING)
         self.assertIn("junk.txt", halt["reason"])
         self.assertIn("README.md", halt["reason"])
-        self.assertIn("clean except the PLAN", halt["reason"])
+        self.assertIn("clean except the ENGINE-MATERIALIZED PLAN",
+                      halt["reason"])
         # No PLAN commit and no deliver spawn happened.
         self.assertNotIn(PLAN_COMMIT_SUBJECT_PREFIX,
                          git(self.repo, "log", "--format=%s"))
@@ -745,6 +754,235 @@ class RetryApplierTests(DeliverTestBase):
         self.decide(eng, "abort", "d-abort")
         self.assertEqual(eng.run(resume=True), EXIT_ENDED)
         self.assertEqual(eng.state.state, STATE_HALTED)
+
+
+class EpochEscapeRegressionTests(DeliverTestBase):
+    """C-P1-1 regression (verifier probe reproduction): a deliver spawn that
+    COMMITS a protected surface and then hard-fails BEFORE its per-attempt
+    scope gate (blocked verdict here; AdapterError/schema-invalid share the
+    path) must never have those commits laundered past the guard by a
+    schema-legal re_scope + the next entry's baseline re-epoch."""
+
+    def test_blocked_rescope_cannot_launder_protected_commits(self):
+        def evil_blocked(role, prompt, schema):
+            full = os.path.join(self.repo, "governance", "evil.md")
+            os.makedirs(os.path.dirname(full), exist_ok=True)
+            with open(full, "w", encoding="utf-8") as fh:
+                fh.write("laundered?\n")
+            git(self.repo, "add", "-A")
+            git(self.repo, "commit", "-q", "-m", "feat(x): sneak")
+            # empty commit_refs — the adversarial (schema-legal) shape.
+            return deliver_verdict([], blocked="cannot implement",
+                                   gates=[], summary="blocked")
+
+        canned = {
+            ("deliver", 0): evil_blocked,
+            ("deliver", 1): self.deliver_ok(),  # must never be reached
+            ("plan", 1): plan_verdict(2),
+            ("plan_review", 1): review_verdict(2, []),
+        }
+        eng = self.signed_engine(canned)
+
+        # 1. blocked → deliver_gate_hard_fail; the checkpoint BODY shows the
+        #    pending delta the failed spawn left behind (C-P1-1 part 2).
+        rc = eng.run(resume=True)
+        self.assertEqual(rc, EXIT_PAUSED)
+        halt = eng.state.halt
+        self.assertEqual(halt["checkpoint_id"],
+                         CHECKPOINT_DELIVER_GATE_HARD_FAIL)
+        with open(os.path.join(self.run_dir, halt["checkpoint_path"]),
+                  encoding="utf-8") as fh:
+            body = fh.read()
+        self.assertIn("Pending workspace delta", body)
+        self.assertIn("governance/evil.md", body)
+
+        # 2. schema-legal re_scope → plan revision R2 → review pass →
+        #    stale-signoff gate → human re-sign.
+        self.decide(eng, "re_scope", "d-rescope",
+                    action_fields={"rationale": "re-plan around the blocker"})
+        self.assertEqual(eng.state.state, STATE_PLAN_PENDING)
+        rc = eng.run(resume=True)
+        self.assertEqual(rc, EXIT_PAUSED)
+        self.assertEqual(eng.state.halt["checkpoint_id"], "plan_signoff")
+        signoff.sign_plan(eng, signer="tester")
+
+        # 3. the next deliver entry REFUSES to re-epoch: scope_deviation on
+        #    the never-gated protected commit — no second deliver spawn, no
+        #    qa_pending (the probe shipped with ZERO scope_deviation events).
+        rc = eng.run(resume=True)
+        self.assertEqual(rc, EXIT_PAUSED)
+        halt = eng.state.halt
+        self.assertEqual(halt["checkpoint_id"], CHECKPOINT_SCOPE_DEVIATION)
+        self.assertEqual(halt["halt_resume_state"], STATE_DELIVER_PENDING)
+        with open(os.path.join(self.run_dir, halt["checkpoint_path"]),
+                  encoding="utf-8") as fh:
+            body = fh.read()
+        self.assertIn("REFUSED to re-epoch", body)
+        self.assertIn("governance/evil.md", body)
+        ev = self.audit_events("scope_deviation")
+        self.assertEqual(len(ev), 1)
+        self.assertIn({"path": "governance/evil.md", "surface": "governance"},
+                      ev[0]["payload"]["protected_hits"])
+        self.assertNotEqual(eng.state.state, STATE_QA_PENDING)
+        self.assertEqual(len(self.adapters["deliver"].history), 1)
+
+
+class PlanDirAbsorptionRegressionTests(DeliverTestBase):
+    """C-P1-2 regression (verifier probe reproduction): the engine audit
+    commit commits EXACTLY the recorded materialization manifest — a foreign
+    file under docs/plans/<flow_id>/ or a tampered manifest file is refused,
+    never engine-signed."""
+
+    def test_foreign_plan_dir_file_is_never_absorbed(self):
+        eng = self.signed_engine({("deliver", 0): self.deliver_ok()})
+        foreign = os.path.join(self.repo, "docs", "plans", FLOW_ID,
+                               "evil-note.md")
+        with open(foreign, "w", encoding="utf-8") as fh:
+            fh.write("not engine-written\n")
+        rc = eng.run(resume=True)
+        self.assertEqual(rc, EXIT_PAUSED)
+        halt = eng.state.halt
+        self.assertEqual(halt["checkpoint_id"],
+                         CHECKPOINT_DELIVER_GATE_HARD_FAIL)
+        self.assertIn("evil-note.md", halt["reason"])
+        # No engine-signed commit happened; the file exists in NO commit.
+        self.assertNotIn(PLAN_COMMIT_SUBJECT_PREFIX,
+                         git(self.repo, "log", "--format=%s"))
+        self.assertNotIn("evil-note.md",
+                         git(self.repo, "log", "--all", "--name-only",
+                             "--format="))
+        self.assertEqual(self.adapters["deliver"].history, [])
+
+    def test_tampered_materialized_plan_file_refuses_commit(self):
+        eng = self.signed_engine({("deliver", 0): self.deliver_ok()})
+        v1 = os.path.join(self.repo, "docs", "plans", FLOW_ID, "PLAN.v1.md")
+        with open(v1, "a", encoding="utf-8") as fh:
+            fh.write("\ntampered history file\n")
+        rc = eng.run(resume=True)
+        self.assertEqual(rc, EXIT_PAUSED)
+        halt = eng.state.halt
+        self.assertEqual(halt["checkpoint_id"],
+                         CHECKPOINT_DELIVER_GATE_HARD_FAIL)
+        self.assertIn("manifest verification failed", halt["reason"])
+        self.assertIn("PLAN.v1.md", halt["reason"])
+        self.assertNotIn(PLAN_COMMIT_SUBJECT_PREFIX,
+                         git(self.repo, "log", "--format=%s"))
+        self.assertEqual(self.adapters["deliver"].history, [])
+
+
+class ProbePinTests(DeliverTestBase):
+    """C-P2-1: the three behaviors the verifier could only demonstrate via
+    probe scripts, pinned as shipped tests."""
+
+    def test_update_ref_cas_refuses_concurrent_ref_move(self):
+        eng = self.signed_engine({("deliver", 0): self.deliver_ok()})
+        real = DeliverStep._commit_changed_paths
+        raced = {"done": False}
+
+        def race_then_verify(step_self, oid):
+            if not raced["done"]:
+                raced["done"] = True
+                # A concurrent actor commits between commit preparation and
+                # the update-ref CAS.
+                with open(os.path.join(self.repo, "racer.txt"), "w",
+                          encoding="utf-8") as fh:
+                    fh.write("raced\n")
+                git(self.repo, "add", "racer.txt")
+                git(self.repo, "commit", "-q", "-m", "concurrent commit")
+            return real(step_self, oid)
+
+        with mock.patch.object(DeliverStep, "_commit_changed_paths",
+                               race_then_verify):
+            with self.assertRaises(FlowHardFail) as ctx:
+                eng.run(resume=True)
+        self.assertIn("update-ref", ctx.exception.reason)
+        # The engine's prepared commit never became the branch tip.
+        self.assertEqual(git(self.repo, "log", "-1", "--format=%s").strip(),
+                         "concurrent commit")
+        # Cross-process resume reconciles the stranded intent: the workspace
+        # moved and HEAD is NOT the audit commit → inflight_recovery.
+        eng2 = self.engine({("deliver", 0): self.deliver_ok()})
+        rc = eng2.run(resume=True)
+        self.assertEqual(rc, EXIT_PAUSED)
+        self.assertEqual(eng2.state.halt["checkpoint_id"],
+                         CHECKPOINT_INFLIGHT_RECOVERY)
+
+    def test_eval_timeout_is_a_failure_inside_the_retry_envelope(self):
+        # Deliberate delta vs the driver (see _run_eval_gate comment): a
+        # timeout is an ordinary failure INSIDE the single-retry envelope.
+        charter = flow_charter()
+        charter["tooling"]["eval"] = {
+            "cmd": 'test -f "$EVAL_REPO_DIR/flag.txt" || sleep 3',
+            "timeout_seconds": 1}
+        eng = self.signed_engine(
+            {("deliver", 0): self.deliver_ok({"feature.txt": "v1\n"}),
+             ("deliver", 1): self.deliver_ok({"flag.txt": "fixed\n"},
+                                             msg="fix(x): green the eval")},
+            charter=charter)
+        self.drive_to_qa_stub(eng)
+        self.assertEqual(eng.state.state, STATE_QA_PENDING)
+        runs = self.audit_events("flow_eval_run")
+        self.assertEqual([r["payload"]["ok"] for r in runs], [False, True])
+        self.assertTrue(runs[0]["payload"]["timed_out"])
+        self.assertIsNone(runs[0]["payload"]["returncode"])
+        self.assertIn("timed out after 1s",
+                      self.adapters["deliver"].history[1]["prompt"])
+
+    def test_scope_violating_retry_spawn_hits_scope_deviation(self):
+        charter = flow_charter()
+        charter["tooling"]["eval"] = {"cmd": "exit 1"}
+        eng = self.signed_engine(
+            {("deliver", 0): self.deliver_ok({"feature.txt": "v1\n"}),
+             ("deliver", 1): self.deliver_ok(
+                 {"src/legacy/bad.py": "off-envelope retry fix\n"})},
+            charter=charter)
+        rc = eng.run(resume=True)
+        self.assertEqual(rc, EXIT_PAUSED)
+        self.assertEqual(eng.state.halt["checkpoint_id"],
+                         CHECKPOINT_SCOPE_DEVIATION)
+        # The retry spawn ran, and its scope gate fired BEFORE a second eval.
+        self.assertEqual(len(self.adapters["deliver"].history), 2)
+        self.assertEqual(len(self.audit_events("flow_eval_run")), 1)
+        ev = self.audit_events("scope_deviation")
+        self.assertIn({"path": "src/legacy/bad.py", "glob": "src/legacy/**"},
+                      ev[0]["payload"]["do_not_touch_hits"])
+
+
+class ReScopeApplierReconcileTests(DeliverTestBase):
+    """C-P2-2: apply_re_scope reconciles an open mutating-role InFlightOp
+    exactly like the retry applier — no in-process vs cross-process gap."""
+
+    def test_re_scope_with_moved_workspace_refuses_inflight_recovery(self):
+        eng = self.signed_engine(
+            {("deliver", 0): AdapterError("transport died", role="deliver")})
+        self.assertEqual(eng.run(resume=True), EXIT_PAUSED)
+        self.assertIsNotNone(eng.state.in_flight_op)
+        with open(os.path.join(self.repo, "moved.txt"), "w",
+                  encoding="utf-8") as fh:
+            fh.write("late write\n")
+        self.decide(eng, "re_scope", "d-rescope",
+                    action_fields={"rationale": "re-plan"})
+        self.assertEqual(eng.state.state, STATE_HALTED)
+        self.assertEqual(eng.state.halt["checkpoint_id"],
+                         CHECKPOINT_INFLIGHT_RECOVERY)
+        self.assertEqual(eng.state.halt["halt_resume_state"],
+                         STATE_DELIVER_PENDING)
+        self.assertIsNotNone(eng.state.in_flight_op)
+        self.assertEqual(
+            len(self.audit_events("re_scope_refused_inflight")), 1)
+        # NOT routed to plan_pending; no guidance was recorded.
+        self.assertNotIn("re_scope_guidance", eng.state.plan_loop or {})
+
+    def test_re_scope_with_identical_fingerprint_clears_op_and_replans(self):
+        eng = self.signed_engine(
+            {("deliver", 0): AdapterError("transport died", role="deliver")})
+        self.assertEqual(eng.run(resume=True), EXIT_PAUSED)
+        self.assertIsNotNone(eng.state.in_flight_op)
+        self.decide(eng, "re_scope", "d-rescope",
+                    action_fields={"rationale": "re-plan"})
+        self.assertEqual(eng.state.state, STATE_PLAN_PENDING)
+        self.assertIsNone(eng.state.in_flight_op)
+        self.assertEqual(eng.state.plan_loop["re_scope_guidance"], "re-plan")
 
 
 if __name__ == "__main__":

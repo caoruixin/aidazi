@@ -363,6 +363,14 @@ class FlowEngine:
         # (Cluster B). Until wired, any post-signoff assertion fails CLOSED.
         self._signoff_freshness_check: Optional[
             Callable[["FlowEngine"], None]] = None
+        # Hard-fail checkpoint context provider (Cluster C, verification
+        # C-P1-1 part 2): fn(state) -> extra markdown appended to the
+        # deliver_gate_hard_fail checkpoint body — e.g. the pending workspace
+        # delta a failed deliver spawn left behind, so the human deciding
+        # re_scope sees it. STRICTLY best-effort: a provider fault must never
+        # mask the gate failure itself.
+        self._hard_fail_context_provider: Optional[
+            Callable[[str], str]] = None
         # Spawn charter provider (Cluster B skill grants): fn(charter_key) ->
         # the charter dict to resolve THAT role's effective skills against
         # (a deep-copied grant overlay — the signed self.charter is NEVER
@@ -408,6 +416,13 @@ class FlowEngine:
     def set_signoff_freshness_check(
             self, fn: Callable[["FlowEngine"], None]) -> None:
         self._signoff_freshness_check = fn
+
+    def set_hard_fail_context_provider(self, fn: Callable[[str], str]) -> None:
+        """Register the best-effort extra-context renderer for
+        deliver_gate_hard_fail checkpoint bodies (``fn(failing_state) -> md``;
+        empty string ⇒ nothing appended). Cluster C wires the pending
+        workspace-delta summary here."""
+        self._hard_fail_context_provider = fn
 
     def set_spawn_charter_provider(self, fn: Callable[[str], dict]) -> None:
         """Register the per-spawn charter provider (Cluster B): ``fn(charter_key)``
@@ -849,9 +864,17 @@ class FlowEngine:
         halt_resume_state = the state that failed, so a human `retry` decision
         re-enters exactly there."""
         assert self.state is not None
+        context_md = f"Deterministic gate failed in state `{state}`:\n\n> {reason}"
+        if self._hard_fail_context_provider is not None:
+            try:
+                extra = str(self._hard_fail_context_provider(state) or "")
+            except Exception:  # noqa: BLE001 - context is best-effort ONLY:
+                extra = ""     # its fault must never mask the gate failure
+            if extra:
+                context_md += "\n\n" + extra
         path, _digest = self._fire_checkpoint(
             CHECKPOINT_DELIVER_GATE_HARD_FAIL,
-            context_md=f"Deterministic gate failed in state `{state}`:\n\n> {reason}",
+            context_md=context_md,
             options_md="- retry\n- re_scope (rationale)\n- abort (rationale)",
             resume_state=state,
             reason=reason)

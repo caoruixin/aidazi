@@ -168,6 +168,21 @@ def _hash_entries(entries: list[str]) -> str:
     return h.hexdigest()
 
 
+def worktree_status(repo_dir: str) -> list[tuple[str, str]]:
+    """The SINGLE notion of "dirty" shared by the fingerprint and the deliver
+    entry gates (verification P2-3): working-tree delta as ``(XY, path)``
+    pairs — porcelain v1 ``-z``, untracked enumerated as files, rename
+    heuristic off. ``.gitignore``d paths are not enumerated (same honest
+    blind spot as the quickfix guard)."""
+    raw = _git_out(repo_dir, ["status", "--porcelain=v1", "-z",
+                              "--untracked-files=all", "--no-renames"])
+    out: list[tuple[str, str]] = []
+    for tok in raw.split("\x00"):
+        if tok:
+            out.append((tok[:2], tok[3:]))
+    return out
+
+
 def workspace_fingerprint(repo_dir: str, *,
                           allow_detached: bool = False) -> WorkspaceFingerprint:
     """Compute the unified workspace fingerprint (PLAN §4.2).
@@ -200,12 +215,7 @@ def workspace_fingerprint(repo_dir: str, *,
 
     tracked: list[str] = []
     untracked: list[str] = []
-    raw = _git_out(repo_dir, ["status", "--porcelain=v1", "-z",
-                              "--untracked-files=all", "--no-renames"])
-    for tok in raw.split("\x00"):
-        if not tok:
-            continue
-        status, path = tok[:2], tok[3:]
+    for status, path in worktree_status(repo_dir):
         if status == "??":
             untracked.append(f"{path}\x00{_path_content_sha(repo_dir, path)}")
         else:

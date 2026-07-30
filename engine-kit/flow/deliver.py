@@ -7,26 +7,33 @@ APIs (``wire(engine)``). The step sequence:
 
 1. entry ``engine._assert_signoff_fresh()`` — a stale/unsigned signoff fires
    the ``plan_signoff`` checkpoint resuming at the INTERRUPTED state.
-2. **engine PLAN audit commit** (R2 P1-1 + R3 P0-5): the engine-materialized
-   PLAN documents sit UNTRACKED after signing; before any baseline is
-   recorded the engine (a) asserts the workspace is clean-except-PLAN (any
-   non-PLAN staged/unstaged/untracked change ⇒ deliver_gate_hard_fail listing
-   the offending paths), (b) commits EXACTLY the PLAN paths through an
-   ISOLATED index (GIT_INDEX_FILE — the real index/worktree are never
-   touched), engine-signed and clock-deterministic, (c) post-verifies commit
-   parent == pre-commit HEAD and changed-path set == exactly the PLAN files
-   BEFORE the ref moves (update-ref with the old value = CAS), and (d) records
-   the whole thing through the ENGINE effect journal
+2. **engine PLAN audit commit** (R2 P1-1 + R3 P0-5 + verification C-P1-2):
+   the engine-materialized PLAN documents sit UNTRACKED after signing; before
+   any baseline is recorded the engine (a) asserts the workspace is clean
+   except the RECORDED materialization manifest (``state.plan_doc.files`` —
+   exact path → sha256 written at plan-materialization time; any other
+   change, INCLUDING a foreign file under docs/plans/<flow_id>/, ⇒
+   deliver_gate_hard_fail listing the offending paths), (b) re-verifies every
+   to-be-committed file byte-exact against its recorded sha and commits
+   EXACTLY that set through an ISOLATED index (GIT_INDEX_FILE — the real
+   index/worktree are never touched), engine-signed and clock-deterministic,
+   (c) post-verifies commit parent == pre-commit HEAD and changed-path set ==
+   exactly the manifest files BEFORE the ref moves (update-ref with the old
+   value = CAS), and (d) records the whole thing through the ENGINE effect
+   journal
    (``state.engine_effects``): intent persisted → effect executed → post
    fingerprint verified → done-mark + baseline committed in ONE persist.
    Crash reconciliation: workspace still at the intent's pre-fingerprint ⇒
    REDO; HEAD verifies as this exact audit commit ⇒ skip (mark done);
    anything else ⇒ ``inflight_recovery``.
 3. record ``pre_deliver_baseline`` (full workspace fingerprint, strict —
-   detached HEAD refused) — refreshed whenever a NEW plan version is
-   committed (a re-scoped/re-signed plan starts a fresh envelope epoch;
-   pre-epoch commits were gated under the envelope they were delivered
-   under — honest v1 boundary, the ship diff summary shows everything).
+   detached HEAD refused) — refreshed ONLY when a NEW plan version is
+   committed (a re-scoped/re-signed plan starts a fresh envelope epoch), and
+   ONLY after the pre-epoch delta ``old_baseline..HEAD`` passes the scope
+   guard under the LIVE envelope (verification C-P1-1: the pre-scope-gate
+   failure paths — blocked verdict / AdapterError / schema-invalid — leave
+   commits that were never gated; a re-epoch must never silently exempt
+   them, and protected surfaces are never epoch-relative).
 4. spawn ``deliver`` (workspace_write; ``prompts.project_deliver_prompt``;
    skill grants arrive via the Cluster B spawn charter provider).
 5. **scope 闸** over pre_deliver_baseline..HEAD + the working tree
@@ -80,7 +87,7 @@ try:
     from .state import (  # noqa: E402
         EFFECT_DONE, EFFECT_INTENT, MUTATING_ROLES, ROLE_DELIVER,
         STATE_DELIVER_PENDING, STATE_QA_PENDING, EffectJournalEntry,
-        FlowHardFail, workspace_fingerprint)
+        FlowHardFail, workspace_fingerprint, worktree_status)
 except ImportError:  # pragma: no cover - script execution (no package context)
     if _THIS_DIR not in sys.path:
         sys.path.insert(0, _THIS_DIR)
@@ -92,7 +99,7 @@ except ImportError:  # pragma: no cover - script execution (no package context)
     from state import (  # noqa: E402
         EFFECT_DONE, EFFECT_INTENT, MUTATING_ROLES, ROLE_DELIVER,
         STATE_DELIVER_PENDING, STATE_QA_PENDING, EffectJournalEntry,
-        FlowHardFail, workspace_fingerprint)
+        FlowHardFail, workspace_fingerprint, worktree_status)
 
 CHECKPOINT_SCOPE_DEVIATION = "scope_deviation"
 
@@ -146,21 +153,11 @@ class DeliverStep:
                 f"{proc.stderr.strip() or proc.stdout.strip()}")
         return proc.returncode, proc.stdout, proc.stderr
 
-    def _plan_dir_rel(self) -> str:
-        return "/".join(("docs", "plans", self.engine.flow_id))
-
     def _status_paths(self) -> list[tuple[str, str]]:
-        """Working-tree delta as (XY, path) pairs — porcelain v1, untracked
-        enumerated as files, rename heuristic off (state.py fingerprint
-        idiom; .gitignored paths are not enumerated)."""
-        _rc, raw, _err = self._git(
-            ["status", "--porcelain=v1", "-z", "--untracked-files=all",
-             "--no-renames"])
-        out: list[tuple[str, str]] = []
-        for tok in raw.split("\0"):
-            if tok:
-                out.append((tok[:2], tok[3:]))
-        return out
+        """Working-tree delta as (XY, path) pairs — the SAME enumeration the
+        workspace fingerprint uses (state.worktree_status; verification
+        C-P2-3: one shared notion of "dirty")."""
+        return worktree_status(self.engine.repo_dir)
 
     # ------------------------------------------------------------------ #
     # deliver_pending — the handler.
@@ -182,9 +179,9 @@ class DeliverStep:
             raise eng._gate_hard_fail(
                 f"scope-gate preflight failed: {exc.reason}", st.state)
 
-        rc = self._plan_audit_entry()
+        rc = self._plan_audit_entry(dnt_compiled, protected)
         if rc is not None:
-            return rc  # inflight_recovery pause from effect reconciliation
+            return rc  # inflight_recovery / pre-epoch scope_deviation pause
 
         eval_cmd = str((((eng.charter.get("tooling") or {}).get("eval"))
                         or {}).get("cmd") or "")
@@ -271,28 +268,51 @@ class DeliverStep:
     # ------------------------------------------------------------------ #
     # Deliver entry: PLAN audit commit + pre-deliver baseline (R3 P0-5).
     # ------------------------------------------------------------------ #
-    def _plan_audit_entry(self) -> Optional[int]:
+    def _plan_audit_entry(self, dnt_compiled: list,
+                          protected: Any) -> Optional[int]:
         eng = self.engine
         st = eng.state
         rc = self._reconcile_plan_commit_effect()
         if rc is not None:
             return rc
 
-        plan_prefix = self._plan_dir_rel() + "/"
+        # ONLY the engine-materialized manifest (plan_doc.files: exact path →
+        # sha256, recorded at materialization time) counts as PLAN dirt
+        # (verification C-P1-2): a foreign file under docs/plans/<flow_id>/ is
+        # ordinary non-PLAN dirt and hard-fails — it is NEVER absorbed into an
+        # engine-signed commit or baselined as trusted.
+        files_map = {str(k): str(v) for k, v in
+                     ((st.plan_doc or {}).get("files") or {}).items()}
+        if not files_map:
+            raise eng._gate_hard_fail(
+                "state carries no engine-materialized PLAN file manifest "
+                "(plan_doc.files) — cannot verify what the engine audit "
+                "commit would absorb (fail-closed)", st.state)
         status = self._status_paths()
-        plan_dirty = sorted({p for _s, p in status
-                             if p.startswith(plan_prefix)})
-        others = sorted({p for _s, p in status
-                         if not p.startswith(plan_prefix)})
+        plan_dirty = sorted({p for _s, p in status if p in files_map})
+        others = sorted({p for _s, p in status if p not in files_map})
         if others:
             raise eng._gate_hard_fail(
-                f"deliver entry requires a workspace clean except the PLAN "
-                f"documents (docs/plans/{eng.flow_id}/**) — the engine audit "
-                f"commit must never absorb unrelated half-done work into a "
-                f"trusted baseline; offending non-PLAN change(s): "
-                f"{_cap_list(others)}", st.state)
+                f"deliver entry requires a workspace clean except the "
+                f"ENGINE-MATERIALIZED PLAN documents (the recorded "
+                f"plan_doc.files manifest under docs/plans/{eng.flow_id}/**) "
+                f"— the engine audit commit must never absorb unrelated or "
+                f"foreign work into a trusted baseline; offending "
+                f"change(s): {_cap_list(others)}", st.state)
 
         if plan_dirty:
+            # C-P1-1: a dirty plan manifest means a NEW plan version is about
+            # to be committed and the envelope baseline RE-EPOCHED. The
+            # pre-epoch committed delta old_baseline..HEAD must FIRST pass
+            # the scope guard under the LIVE envelope — the blocked /
+            # AdapterError / schema-invalid paths hard-fail BEFORE the
+            # per-attempt scope gate, so a re_scope can otherwise route
+            # never-gated commits (incl. protected surfaces) past the guard
+            # forever. Protected surfaces are never epoch-relative.
+            if st.pre_deliver_baseline is not None:
+                rc = self._pre_epoch_scope_gate(dnt_compiled, protected)
+                if rc is not None:
+                    return rc
             self._run_plan_commit_effect(plan_dirty)
         elif st.pre_deliver_baseline is None:
             try:
@@ -319,21 +339,29 @@ class DeliverStep:
             raise eng._gate_hard_fail(
                 "no PLAN document recorded in state at deliver entry "
                 "(fail-closed)", st.state)
-        # The PLAN.md content being committed must be EXACTLY the reviewed +
-        # signed version (freshness verified the signoff; this pins the file
-        # the commit will freeze). Versioned history files (PLAN.vN.md) are
-        # audit material, not authority — they are committed as-is.
-        plan_abs = os.path.join(eng.repo_dir, str(plan_doc.get("path") or ""))
-        if not os.path.isfile(plan_abs):
+        # EVERY file the audit commit is about to freeze must be byte-exactly
+        # the engine-materialized version recorded in the plan_doc.files
+        # manifest (verification C-P1-2): a tampered/missing manifest file is
+        # a refusal, never an engine-signed absorption. (``plan_paths`` ⊆ the
+        # manifest by construction — the entry gate filtered on it.)
+        files_map = {str(k): str(v) for k, v in
+                     (plan_doc.get("files") or {}).items()}
+        drifted: list[str] = []
+        for rel in plan_paths:
+            recorded = files_map.get(rel)
+            full = os.path.join(eng.repo_dir, rel)
+            if recorded is None or not os.path.isfile(full):
+                drifted.append(rel)
+                continue
+            with open(full, "rb") as fh:
+                if hashlib.sha256(fh.read()).hexdigest() != recorded:
+                    drifted.append(rel)
+        if drifted:
             raise eng._gate_hard_fail(
-                f"PLAN document missing at {plan_doc.get('path')!r}", st.state)
-        with open(plan_abs, "rb") as fh:
-            live_sha = hashlib.sha256(fh.read()).hexdigest()
-        if live_sha != plan_sha:
-            raise eng._gate_hard_fail(
-                "PLAN.md content differs from the signed version recorded in "
-                "state — refusing the engine audit commit (fail-closed)",
-                st.state)
+                f"engine PLAN audit commit REFUSED — materialized-file "
+                f"manifest verification failed (content drift / missing "
+                f"file) for: {_cap_list(drifted)} (fail-closed; the engine "
+                f"never signs content it did not write)", st.state)
 
         try:
             pre = workspace_fingerprint(eng.repo_dir)  # strict: no detach
@@ -351,6 +379,7 @@ class DeliverStep:
                 idempotency_key=key,
                 action_kind=EFFECT_PLAN_AUDIT_COMMIT,
                 payload={"paths": list(plan_paths),
+                         "files": {rel: files_map[rel] for rel in plan_paths},
                          "plan_sha256": plan_sha,
                          "version": version,
                          "parent": pre.head_oid},
@@ -598,13 +627,52 @@ class DeliverStep:
                 "head": res.head_oid,
                 "touched": len(res.touched)})
             return None
+        return self._fire_scope_deviation(
+            res,
+            intro=("The mechanical scope guard found the deliver change set "
+                   "touching the signed plan's do_not_touch globs and/or "
+                   "protected surfaces (fired BEFORE the eval gate — "
+                   "flow-loop.md §4.3 #4)."))
+
+    def _pre_epoch_scope_gate(self, dnt_compiled: list,
+                              protected: Any) -> Optional[int]:
+        """C-P1-1: gate the PRE-EPOCH committed delta (old baseline..HEAD)
+        under the LIVE envelope BEFORE the envelope baseline is refreshed —
+        never a silent re-epoch past never-gated commits. Committed range
+        only: the working tree is separately held to clean-except-verified-
+        PLAN by the entry gate that just ran."""
+        eng = self.engine
+        st = eng.state
+        base = st.pre_deliver_baseline
+        try:
+            res = scope_guard.check_scope(
+                eng.repo_dir, base.head_oid,
+                do_not_touch=dnt_compiled, protected=protected,
+                include_worktree=False)
+        except FlowHardFail as exc:
+            raise eng._gate_hard_fail(
+                f"pre-epoch scope guard could not run: {exc.reason}",
+                st.state)
+        if res.ok:
+            eng._audit("pre_epoch_scope_guard_pass", {
+                "baseline": base.head_oid,
+                "head": res.head_oid,
+                "touched": len(res.touched)})
+            return None
+        return self._fire_scope_deviation(
+            res,
+            intro=("REFUSED to re-epoch the deliver envelope baseline: the "
+                   "PRE-EPOCH committed delta (left behind by an earlier "
+                   "deliver attempt that hard-failed BEFORE its scope gate) "
+                   "touches do_not_touch globs and/or protected surfaces "
+                   "under the live envelope. Protected surfaces are never "
+                   "epoch-relative (C-P1-1)."))
+
+    def _fire_scope_deviation(self, res: Any, *, intro: str) -> int:
+        eng = self.engine
         path, _digest = eng._fire_checkpoint(
             CHECKPOINT_SCOPE_DEVIATION,
-            context_md=(
-                "The mechanical scope guard found the deliver change set "
-                "touching the signed plan's do_not_touch globs and/or "
-                "protected surfaces (fired BEFORE the eval gate — "
-                "flow-loop.md §4.3 #4).\n\n" + res.render_md()),
+            context_md=intro + "\n\n" + res.render_md(),
             options_md=("- revert_and_resume (target fingerprint; "
                         "effect-journaled revert)\n"
                         "- extend_scope (scope_delta + rationale; appends a "
@@ -613,7 +681,7 @@ class DeliverStep:
             resume_state=STATE_DELIVER_PENDING,
             reason=f"scope_deviation: {res.summary_line()}")
         eng._audit("scope_deviation", {
-            "baseline": base.head_oid,
+            "baseline": res.baseline_oid,
             "head": res.head_oid,
             "do_not_touch_hits": res.do_not_touch_hits,
             "protected_hits": res.protected_hits,
@@ -633,6 +701,12 @@ class DeliverStep:
         eng = self.engine
         eval_cfg = ((eng.charter.get("tooling") or {}).get("eval")) or {}
         raw_timeout = eval_cfg.get("timeout_seconds")
+        # DELIBERATE semantic deltas vs the legacy driver's _run_eval_cmd
+        # (canonical flow wording lands in flow-loop.md with cluster G3):
+        # 1. a TIMEOUT is an ordinary eval FAILURE inside the single-retry
+        #    envelope (the driver hard-fails immediately on timeout);
+        # 2. an absent/malformed charter timeout gets the bounded default
+        #    below (the driver runs unbounded when no timeout is configured).
         timeout = (raw_timeout
                    if isinstance(raw_timeout, (int, float))
                    and not isinstance(raw_timeout, bool) and raw_timeout > 0
@@ -690,6 +764,60 @@ class DeliverStep:
         return ok, tail
 
     # ------------------------------------------------------------------ #
+    # Hard-fail checkpoint context (C-P1-1 part 2).
+    # ------------------------------------------------------------------ #
+    def hard_fail_context(self, state: str) -> str:
+        """Best-effort pending-delta summary appended to the
+        deliver_gate_hard_fail checkpoint body: the pre-scope-gate failure
+        paths (blocked verdict / AdapterError / schema-invalid) can leave
+        commits and dirt behind that NO scope gate has seen yet — the human
+        deciding retry / re_scope must see them in the checkpoint itself.
+        Strictly best-effort (the chassis swallows provider faults)."""
+        eng = self.engine
+        st = eng.state
+        if st is None or state != STATE_DELIVER_PENDING:
+            return ""
+
+        def _bullets(items: list[str]) -> list[str]:
+            out = [f"- `{p}`" for p in items[:_LIST_CAP]]
+            if len(items) > _LIST_CAP:
+                out.append(f"- … (+{len(items) - _LIST_CAP} more)")
+            return out
+
+        sections: list[str] = []
+        base = st.pre_deliver_baseline
+        if base is not None:
+            try:
+                committed, _sp = scope_guard.collect_committed(
+                    eng.repo_dir, base.head_oid)
+                committed = sorted(set(committed))
+            except FlowHardFail:
+                committed = None
+            if committed is None:
+                sections.append("Committed delta: NOT COMPUTABLE — the "
+                                "deliver baseline is no longer an ancestor "
+                                "of HEAD (history moved).")
+            elif committed:
+                sections.append("Committed since the deliver baseline "
+                                f"(`{base.head_oid[:12]}..HEAD`):\n"
+                                + "\n".join(_bullets(committed)))
+        try:
+            dirty = sorted({p for _s, p in self._status_paths()})
+        except FlowHardFail:
+            dirty = []
+        if dirty:
+            sections.append("Uncommitted (staged/unstaged/untracked):\n"
+                            + "\n".join(_bullets(dirty)))
+        if not sections:
+            return ""
+        return ("## Pending workspace delta the failed operation left "
+                "behind\n"
+                "Review BEFORE deciding retry / re_scope — none of this has "
+                "passed a scope gate yet; a re-scoped plan's deliver entry "
+                "will scope-gate it before any re-epoch.\n\n"
+                + "\n\n".join(sections))
+
+    # ------------------------------------------------------------------ #
     # Decision applier: retry (flow-loop.md §4.3 #6).
     # ------------------------------------------------------------------ #
     def apply_retry(self, entry: Any) -> None:
@@ -744,11 +872,13 @@ class DeliverStep:
 
 def wire(engine: FlowEngine) -> DeliverStep:
     """Register the Cluster C surface on a chassis instance: the deliver
-    handler + the retry decision applier. ``re_scope``/``abort`` already bind
+    handler, the retry decision applier, and the hard-fail pending-delta
+    context provider (C-P1-1 part 2). ``re_scope``/``abort`` already bind
     deliver_gate_hard_fail via Clusters B/A."""
     step = DeliverStep(engine)
     engine.register_handler(STATE_DELIVER_PENDING, step.step_deliver)
     engine.register_decision_applier("retry", step.apply_retry)
+    engine.set_hard_fail_context_provider(step.hard_fail_context)
     return step
 
 

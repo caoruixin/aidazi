@@ -46,24 +46,28 @@ from orchestrator import loop_controller  # noqa: E402
 
 try:
     from . import prompts, signoff, skills_select  # noqa: E402
-    from .engine import EXIT_PAUSED, FlowEngine  # noqa: E402
+    from .engine import (  # noqa: E402
+        CHECKPOINT_INFLIGHT_RECOVERY, EXIT_PAUSED, FlowEngine)
     from .ledger import (  # noqa: E402
         LEDGER_FILENAME, PHASE_PLAN_REVIEW, RoundLedger, verdict_sha256)
     from .state import (  # noqa: E402
-        ROLE_PLAN, ROLE_PLAN_REVIEW, STATE_DELIVER_PENDING, STATE_PLAN_PENDING,
-        STATE_PLAN_REVIEW_PENDING, STATE_PLAN_SIGNOFF_PENDING, FlowHardFail)
+        MUTATING_ROLES, ROLE_PLAN, ROLE_PLAN_REVIEW, STATE_DELIVER_PENDING,
+        STATE_PLAN_PENDING, STATE_PLAN_REVIEW_PENDING,
+        STATE_PLAN_SIGNOFF_PENDING, FlowHardFail, workspace_fingerprint)
 except ImportError:  # pragma: no cover - script execution (no package context)
     if _THIS_DIR not in sys.path:
         sys.path.insert(0, _THIS_DIR)
     import prompts  # noqa: E402
     import signoff  # noqa: E402
     import skills_select  # noqa: E402
-    from engine import EXIT_PAUSED, FlowEngine  # noqa: E402
+    from engine import (  # noqa: E402
+        CHECKPOINT_INFLIGHT_RECOVERY, EXIT_PAUSED, FlowEngine)
     from ledger import (  # noqa: E402
         LEDGER_FILENAME, PHASE_PLAN_REVIEW, RoundLedger, verdict_sha256)
     from state import (  # noqa: E402
-        ROLE_PLAN, ROLE_PLAN_REVIEW, STATE_DELIVER_PENDING, STATE_PLAN_PENDING,
-        STATE_PLAN_REVIEW_PENDING, STATE_PLAN_SIGNOFF_PENDING, FlowHardFail)
+        MUTATING_ROLES, ROLE_PLAN, ROLE_PLAN_REVIEW, STATE_DELIVER_PENDING,
+        STATE_PLAN_PENDING, STATE_PLAN_REVIEW_PENDING,
+        STATE_PLAN_SIGNOFF_PENDING, FlowHardFail, workspace_fingerprint)
 
 CHECKPOINT_PLAN_REVIEW_NONCONVERGENCE = "plan_review_nonconvergence"
 
@@ -246,16 +250,24 @@ class PlanLoop:
                     f"(responses_to_findings coverage; fail-closed)", st.state)
 
         # ENGINE materializes the plan document (the agent is read-only).
+        # The exact engine-materialized file set is recorded WITH per-file
+        # shas (verification C-P1-2): the deliver-entry audit commit later
+        # commits EXACTLY this set, every sha re-verified — anything else
+        # under docs/plans/<flow_id>/ is foreign dirt, never absorbed into an
+        # engine-signed commit.
         plan_md = str(verdict["plan_markdown"])
         doc_dir = self._plan_doc_dir()
         os.makedirs(doc_dir, exist_ok=True)
         content = plan_md.encode("utf-8")
+        sha = hashlib.sha256(content).hexdigest()
+        files = dict((st.plan_doc or {}).get("files") or {})
         for fname in ("PLAN.md", f"PLAN.v{round_n}.md"):
             with open(os.path.join(doc_dir, fname), "wb") as fh:
                 fh.write(content)
-        sha = hashlib.sha256(content).hexdigest()
+            files["/".join(("docs", "plans", eng.flow_id, fname))] = sha
         rel = os.path.join("docs", "plans", eng.flow_id, "PLAN.md")
-        st.plan_doc = {"path": rel, "sha256": sha, "version": round_n}
+        st.plan_doc = {"path": rel, "sha256": sha, "version": round_n,
+                       "files": files}
         eng._audit("plan_doc_written", {
             "round": round_n, "path": rel, "sha256": sha,
             "version_path": os.path.join("docs", "plans", eng.flow_id,
@@ -550,15 +562,56 @@ class PlanLoop:
     def apply_re_scope(self, entry: Any) -> None:
         """rearm's sibling: route back to plan_pending with the human's scope
         correction projected into the next plan spawn (bound at
-        plan_review_nonconvergence AND deliver_gate_hard_fail)."""
+        plan_review_nonconvergence AND deliver_gate_hard_fail).
+
+        Like the Cluster C ``retry`` applier (verification C-P2-2), an OPEN
+        mutating-role InFlightOp is RECONCILED first — a moved workspace
+        refuses the re-scope and fires ``inflight_recovery`` instead (the
+        same posture a cross-process resume would take), an identical
+        fingerprint deliberately clears the dead attempt."""
         eng = self.engine
         st = eng.state
-        pl = self.plan_state()
         rationale = str((entry.decision.get("action") or {})
                         .get("rationale", "")).strip()
         if not rationale:
             raise FlowHardFail("re_scope decision without a rationale "
                                "(fail-closed)")
+        op = st.in_flight_op
+        if op is not None:
+            if op.role in MUTATING_ROLES:
+                current = workspace_fingerprint(
+                    eng.repo_dir, allow_detached=True)
+                diff = current.diff(op.pre_spawn_fingerprint)
+                if diff:
+                    resume_target = ((st.halt or {}).get("halt_resume_state")
+                                     or st.state)
+                    eng._fire_checkpoint(
+                        CHECKPOINT_INFLIGHT_RECOVERY,
+                        context_md=(
+                            f"A human `re_scope` decision was REFUSED: the "
+                            f"interrupted mutating spawn `{op.attempt_id}` "
+                            f"(role `{op.role}`) left the workspace MOVED "
+                            f"since its pre-spawn fingerprint — re-scoping "
+                            f"over unreviewed changes would launder them "
+                            f"into the next plan epoch.\n\n"
+                            + eng._fingerprint_diff_md(
+                                op.pre_spawn_fingerprint, current, diff)),
+                        options_md=("- respawn (confirm re-dispatch after "
+                                    "reviewing the diff)\n"
+                                    "- revert_and_resume (target "
+                                    "fingerprint)\n"
+                                    "- abort (rationale)"),
+                        resume_state=resume_target,
+                        reason=(f"re_scope refused: in-flight {op.role} "
+                                f"spawn over a moved workspace "
+                                f"({', '.join(diff)})"))
+                    eng._audit("re_scope_refused_inflight", {
+                        "attempt_id": op.attempt_id,
+                        "role": op.role,
+                        "fingerprint_diff": diff})
+                    return
+            st.in_flight_op = None  # identical / read-only ⇒ deliberate clear
+        pl = self.plan_state()
         pl["window_baseline_round"] = int(pl.get("reviews_committed", 0))
         pl["window_budget"] = nonconvergence_threshold(eng.charter)
         pl["rounds_since_new_finding"] = 0

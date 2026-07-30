@@ -87,7 +87,7 @@
     "plan_doc": {
       "type": "object",
       "additionalProperties": false,
-      "description": "The engine-written PLAN document identity (the plan agent only RETURNS plan_markdown; the ENGINE writes docs/plans/<flow_id>/PLAN.md + PLAN.vN.md history).",
+      "description": "The engine-written PLAN document identity (the plan agent only RETURNS plan_markdown; the ENGINE writes docs/plans/<flow_id>/PLAN.md + PLAN.vN.md history). `files` is the exact engine-materialized file manifest (repo-relative path → sha256, accumulated across plan rounds — verification C-P1-2): the deliver-entry audit commit commits EXACTLY this set with every sha re-verified; any other path under the plan dir is foreign dirt and hard-fails, never absorbed into an engine-signed commit.",
       "properties": {
         "path": {
           "type": "string",
@@ -99,6 +99,13 @@
         "version": {
           "type": "integer",
           "minimum": 1
+        },
+        "files": {
+          "type": "object",
+          "minProperties": 1,
+          "additionalProperties": {
+            "$ref": "#/$defs/sha256"
+          }
         }
       }
     },
