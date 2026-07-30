@@ -114,6 +114,23 @@ REQUIRED_ANCHORS = {
         "§4 F#1", "§4 F#2", "§4 F#3", "§4 F#4", "§4 F#5", "§4 F#6",
         "§5", "§6", "§7", "§8",
     ],
+    # Flow loop (09): every numbered section, the two state-machine subsections,
+    # and each of the 9 charter-level checkpoints' canonical §4.3 entry — so a
+    # hollow inventory cannot drop the checkpoint contract, the as-built honest
+    # behaviors (§4.2), or the commit/round-arithmetic discipline.
+    "process/flow-loop.md": [
+        "§1", "§2", "§3", "§4.1", "§4.2",
+        "§4.3 #1", "§4.3 #2", "§4.3 #3", "§4.3 #4", "§4.3 #5", "§4.3 #6",
+        "§4.3 #7", "§4.3 #8", "§4.3 #9",
+        "§5", "§6", "§7", "§8", "§9", "§10", "§11", "§12", "§13",
+    ],
+    # Flow role cards (10): each card's sandbox/boundary/checklist sections must
+    # be individually present so a bulk deletion of one card's rows fails the
+    # audit (not just the global row floor).
+    "role-cards/flow/plan-agent.md": ["§2", "§5", "§7"],
+    "role-cards/flow/plan-review-agent.md": ["§2", "§5", "§7"],
+    "role-cards/flow/flow-deliver-agent.md": ["§2", "§5", "§7"],
+    "role-cards/flow/qa-agent.md": ["§2", "§5", "§7"],
 }
 
 # Per-source-file row-count FLOORS (defense-in-depth vs the anchor audit): deleting rows
@@ -128,6 +145,8 @@ EXPECTED_MIN_ROWS = {
     "06-role-cards-dev-review.yaml": 105,
     "07-role-cards-acc-del-res.yaml": 140,
     "08-flow-governance.yaml": 46,
+    "09-flow-loop.yaml": 57,
+    "10-role-cards-flow.yaml": 35,
 }
 
 # Engine-kit subtrees / suffixes skipped when building the symbol-resolution corpus.

@@ -24,3 +24,13 @@ sources:
   sha256: 9e3961475dc24a1a91386602e9a599ba9cf7dfd9dc7ac9fb2d2114f128464dbf
 - path: governance/flow-governance.md
   sha256: 934ee456686a9d70597f2d9921f171a93b3a478f3df43e44aed1e39efd7d8f0a
+- path: process/flow-loop.md
+  sha256: efb743462bc54d897e97809fd34631fd391b8fb30caadfd9fe56f167087bd43e
+- path: role-cards/flow/plan-agent.md
+  sha256: 8017bfa20e55f8b5446a5202212042e769224dfdff3b5ca3d42b36c891a4b4f0
+- path: role-cards/flow/plan-review-agent.md
+  sha256: f7d41d47ff713ac9a2b0e612d78eb11cb131f297aa388a3d10756b575346cf9e
+- path: role-cards/flow/flow-deliver-agent.md
+  sha256: cd6b15a86b0799a43c26fe8a4537202192c0721d28ca98073547cccf204b34ae
+- path: role-cards/flow/qa-agent.md
+  sha256: 280d77bfd9482bfd28f47d9084f973882ded40d8693051e7f022666e4f4d70f7
