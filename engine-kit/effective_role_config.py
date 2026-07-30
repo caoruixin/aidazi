@@ -30,6 +30,103 @@ ROLE_ALIASES = {
 }
 SKILL_MODES = frozenset({"inherit", "extend", "replace", "disable"})
 
+# --------------------------------------------------------------------------- #
+# Mode-aware role descriptor registry (flow-orchestration PLAN §5.3-bis).
+# SINGLE SOURCE OF TRUTH for the per-mode role surface: charter tooling key →
+# internal role string (the registry/load_sizer/skills key) + per-role metadata
+# (verdict/judgment category, default sandbox, coding-agent requirement).
+# Consumers: charter_validator (verdict/judgment/read-only/capability sets),
+# skills_preflight (routed roles), the flow alias normalization below, and the
+# drift-guard tests over load_sizer / context_budget_report / skill-catalog.
+# The DELIVERY descriptors encode the EXACT pre-flow validator constants
+# (charter_validator _VERDICT_ROLES/_JUDGMENT_ROLES/_role_is_read_only/"dev
+# needs a coding agent") — a drift here is a behavior change, guard-tested.
+# --------------------------------------------------------------------------- #
+ORCHESTRATION_MODE_DELIVERY = "delivery"
+ORCHESTRATION_MODE_FLOW = "flow"
+
+
+@dataclass(frozen=True)
+class RoleDescriptor:
+    role: str                 # internal role string (registry / load_sizer key)
+    charter_key: str          # tooling.<key> in the charter
+    verdict: bool             # emits a schema-valid verdict (structured-output floor ≥ medium)
+    judgment: bool            # judgment role (structured-output recommended high)
+    read_only_default: bool   # default sandbox is read_only when the charter omits `sandbox`
+    needs_coding_agent: bool  # requires a file-editing coding-agent harness
+
+
+ROLE_DESCRIPTORS_BY_MODE: dict[str, tuple[RoleDescriptor, ...]] = {
+    ORCHESTRATION_MODE_DELIVERY: (
+        RoleDescriptor("research", "research", verdict=True, judgment=True,
+                       read_only_default=False, needs_coding_agent=False),
+        RoleDescriptor("deliver", "deliver", verdict=True, judgment=False,
+                       read_only_default=False, needs_coding_agent=False),
+        RoleDescriptor("dev", "dev", verdict=False, judgment=False,
+                       read_only_default=False, needs_coding_agent=True),
+        RoleDescriptor("code_reviewer", "review", verdict=True, judgment=False,
+                       read_only_default=True, needs_coding_agent=False),
+        RoleDescriptor("acceptance", "acceptance", verdict=True, judgment=True,
+                       read_only_default=True, needs_coding_agent=False),
+    ),
+    ORCHESTRATION_MODE_FLOW: (
+        RoleDescriptor("flow_plan", "plan", verdict=True, judgment=False,
+                       read_only_default=True, needs_coding_agent=False),
+        RoleDescriptor("flow_plan_review", "plan_review", verdict=True, judgment=True,
+                       read_only_default=True, needs_coding_agent=False),
+        RoleDescriptor("flow_deliver", "deliver", verdict=True, judgment=False,
+                       read_only_default=False, needs_coding_agent=True),
+        RoleDescriptor("flow_qa", "qa", verdict=True, judgment=True,
+                       read_only_default=False, needs_coding_agent=True),
+    ),
+}
+
+#: Flow-mode charter tooling key → internal role string (PLAN §5.3-bis table).
+FLOW_ROLE_BY_CHARTER_KEY: dict[str, str] = {
+    d.charter_key: d.role for d in ROLE_DESCRIPTORS_BY_MODE[ORCHESTRATION_MODE_FLOW]}
+#: Inverse: internal flow role string → charter tooling key.
+FLOW_CHARTER_KEY_BY_ROLE: dict[str, str] = {
+    v: k for k, v in FLOW_ROLE_BY_CHARTER_KEY.items()}
+
+
+def role_descriptors(mode: str) -> tuple[RoleDescriptor, ...]:
+    """Descriptors for ``mode`` — FAIL-CLOSED: an unknown mode raises (callers that
+    tolerate an unknown mode must pick a posture explicitly, never silently)."""
+    try:
+        return ROLE_DESCRIPTORS_BY_MODE[mode]
+    except KeyError:
+        raise EffectiveConfigError(
+            f"unknown orchestration mode {mode!r}; expected one of "
+            f"{sorted(ROLE_DESCRIPTORS_BY_MODE)}") from None
+
+
+def verdict_charter_keys(mode: str) -> frozenset:
+    return frozenset(d.charter_key for d in role_descriptors(mode) if d.verdict)
+
+
+def judgment_charter_keys(mode: str) -> frozenset:
+    return frozenset(d.charter_key for d in role_descriptors(mode) if d.judgment)
+
+
+def read_only_default_charter_keys(mode: str) -> frozenset:
+    return frozenset(
+        d.charter_key for d in role_descriptors(mode) if d.read_only_default)
+
+
+def coding_agent_charter_keys(mode: str) -> frozenset:
+    return frozenset(
+        d.charter_key for d in role_descriptors(mode) if d.needs_coding_agent)
+
+
+def charter_orchestration_mode(charter: Any) -> str:
+    """The charter's orchestration mode for ROLE-WIRING purposes: absent ⇒ delivery;
+    'flow' ⇒ flow; anything else ⇒ delivery HERE (the charter_validator owns the
+    fail-closed unknown-mode ERROR; wiring must not crash on a not-yet-validated
+    charter and the delivery wiring is the strictest legacy-compatible posture)."""
+    raw = charter.get("orchestration_mode") if isinstance(charter, dict) else None
+    return ORCHESTRATION_MODE_FLOW if raw == ORCHESTRATION_MODE_FLOW else (
+        ORCHESTRATION_MODE_DELIVERY)
+
 #: Track 1 §2.3/1-c — the CLOSED controlled vocabulary for task-affinity signals. This is the
 #: single source of truth: a skill's catalog ``signals`` tags AND a sub-sprint's signed
 #: ``task_signals`` MUST each be a subset of this set. The three schemas (skill-catalog,
@@ -369,9 +466,27 @@ def resolve_role_config(charter: dict, role: str, *,
     if not framework_root:
         raise EffectiveConfigError("framework root containing skills/registry.yaml not found")
     catalog = catalog or load_skill_catalog(framework_root)
-    canonical = canonical_role(role)
     tooling = charter.get("tooling") or {}
-    role_cfg = tooling.get(role) or tooling.get(canonical) or {}
+    if charter_orchestration_mode(charter) == ORCHESTRATION_MODE_FLOW:
+        # PLAN §5.3-bis flow alias wiring: a flow-mode charter's tooling keys
+        # (plan/plan_review/deliver/qa) normalize to the internal flow_* role
+        # strings — tooling lookup stays by CHARTER key, skills/registry lookup
+        # goes by the flow_* key. Both surfaces are accepted as `role` input.
+        # FAIL-CLOSED: any other role name on a flow charter is unknown.
+        if role in FLOW_ROLE_BY_CHARTER_KEY:
+            canonical = FLOW_ROLE_BY_CHARTER_KEY[role]
+            role_cfg = tooling.get(role) or {}
+        elif role in FLOW_CHARTER_KEY_BY_ROLE:
+            canonical = role
+            role_cfg = tooling.get(FLOW_CHARTER_KEY_BY_ROLE[role]) or {}
+        else:
+            raise EffectiveConfigError(
+                f"role {role!r} is not a flow-mode role; flow charters route "
+                f"{sorted(FLOW_ROLE_BY_CHARTER_KEY)} (internal: "
+                f"{sorted(FLOW_CHARTER_KEY_BY_ROLE)})")
+    else:
+        canonical = canonical_role(role)
+        role_cfg = tooling.get(role) or tooling.get(canonical) or {}
     defaults = list((catalog.get("role_defaults") or {}).get(canonical) or [])
     mode, items = _skills_override(role_cfg.get("skills"))
     bindings = _effective_binding_entries(defaults, mode, items)

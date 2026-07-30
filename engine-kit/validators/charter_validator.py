@@ -236,10 +236,22 @@ _HARNESS_NAME_MODEL_DENYLIST: frozenset[str] = frozenset({
     "kimi", "kimi_code", "headless", "aider", "mock",
 })
 
-# Roles whose output is a schema-valid verdict (structured-output floor applies).
-_VERDICT_ROLES: frozenset[str] = frozenset({"research", "deliver", "review", "acceptance"})
-# Judgment roles whose RECOMMENDED structured-output target is `high` (WARN if medium).
-_JUDGMENT_ROLES: frozenset[str] = frozenset({"acceptance", "research"})
+# Roles whose output is a schema-valid verdict (structured-output floor applies) and
+# judgment roles whose RECOMMENDED structured-output target is `high` (WARN if medium).
+# DERIVED from the mode-aware role descriptor registry (flow PLAN §5.3-bis single
+# source of truth; effective_role_config.ROLE_DESCRIPTORS_BY_MODE). The delivery
+# values are the EXACT pre-flow constants ({research, deliver, review, acceptance} /
+# {acceptance, research}) — drift-guard-tested, so flow roles cannot evade the
+# structured-output/sandbox capability checks and legacy behavior cannot move.
+_VERDICT_ROLES: frozenset[str] = effective_roles.verdict_charter_keys("delivery")
+_JUDGMENT_ROLES: frozenset[str] = effective_roles.judgment_charter_keys("delivery")
+
+
+def _mode_meta(mode: str) -> str:
+    """The descriptor-registry mode for a validation-dispatch mode: MODE_UNKNOWN
+    validates role metadata under the delivery (legacy, strictest-compatible)
+    posture — the unknown value itself is already an ERROR."""
+    return MODE_FLOW if mode == MODE_FLOW else MODE_DELIVERY
 
 
 # The 9 default MANDATORY_CHECKPOINTS (process/delivery-loop.md §4.2.3). These
@@ -258,6 +270,59 @@ MANDATORY_CHECKPOINTS: tuple[str, ...] = (
     "gate_hard_fail",
     "advisory_acceptance_pass_signoff",
 )
+
+# The 9 flow-mode MANDATORY_CHECKPOINTS (flow-orchestration PLAN §5.2; canonical
+# trigger/action/resume definitions: process/flow-loop.md §4.3). Same non-bypass
+# discipline as the delivery set: none of the four shapes (omitted / emptied /
+# disabled / overridden) is permitted; _check_mandatory_checkpoints is
+# parameterized over the mode's tuple. mission_start / scope_deviation /
+# forbidden_list_redline are REUSED ids with flow-specific triggers.
+FLOW_MANDATORY_CHECKPOINTS: tuple[str, ...] = (
+    "mission_start",
+    "plan_review_nonconvergence",
+    "plan_signoff",
+    "scope_deviation",
+    "forbidden_list_redline",
+    "deliver_gate_hard_fail",
+    "qa_triage_deadlock",
+    "qa_round_cap_exceeded",
+    "flow_ship_signoff",
+)
+
+# Orchestration modes (schemas/mission-charter.schema.json orchestration_mode).
+MODE_DELIVERY = effective_roles.ORCHESTRATION_MODE_DELIVERY
+MODE_FLOW = effective_roles.ORCHESTRATION_MODE_FLOW
+MODE_UNKNOWN = "unknown"
+
+CHECKPOINTS_BY_MODE: dict[str, tuple[str, ...]] = {
+    MODE_DELIVERY: MANDATORY_CHECKPOINTS,
+    MODE_FLOW: FLOW_MANDATORY_CHECKPOINTS,
+    # FAIL-CLOSED strictest posture for an unknown mode: the UNION — nothing from
+    # either set may be bypassed (the unknown value itself is already an ERROR).
+    MODE_UNKNOWN: tuple(dict.fromkeys(MANDATORY_CHECKPOINTS + FLOW_MANDATORY_CHECKPOINTS)),
+}
+
+
+def _orchestration_mode(charter: dict, report: Optional[Report] = None) -> str:
+    """The charter's validation-dispatch mode. Absent ⇒ delivery (zero change for
+    every existing charter). 'delivery'/'flow' ⇒ that mode. ANY other value ⇒
+    ERROR (fail-closed; the schema enum also rejects it structurally) and the
+    STRICTEST posture: MODE_UNKNOWN validates against the UNION checkpoint set,
+    runs every legacy semantic check, and skips only the mode-specific relaxations."""
+    raw = charter.get("orchestration_mode") if isinstance(charter, dict) else None
+    if raw is None:
+        return MODE_DELIVERY
+    if raw in (MODE_DELIVERY, MODE_FLOW):
+        return raw
+    if report is not None:
+        report.error(
+            "orchestration_mode_invalid",
+            f"unknown orchestration_mode {raw!r}; must be 'delivery' or 'flow' "
+            f"(absent = delivery). Fail-closed: validated under the strictest "
+            f"posture (union checkpoint set, no mode-specific relaxation)",
+            "orchestration_mode",
+        )
+    return MODE_UNKNOWN
 
 # Keys whose mere presence anywhere in the charter weakens a checkpoint's
 # human-authority semantics (the "overridden" bypass shape, §4.2.2 / §1.7-D).
@@ -358,9 +423,13 @@ def validate_structure(charter: Any, schema: dict, report: Report) -> None:
 # --------------------------------------------------------------------------- #
 # Layer B — semantic rules from the spec.
 # --------------------------------------------------------------------------- #
-def _check_mandatory_checkpoints(charter: dict, report: Report) -> None:
-    """The 9 default MANDATORY_CHECKPOINTS must not be bypassed in any of the 4
-    shapes (process/delivery-loop.md §4.2.2 / governance/constitution.md §1.7-D):
+def _check_mandatory_checkpoints(charter: dict, report: Report,
+                                 checkpoints: tuple[str, ...] = MANDATORY_CHECKPOINTS
+                                 ) -> None:
+    """The mode's 9 default MANDATORY_CHECKPOINTS (``checkpoints`` — delivery:
+    MANDATORY_CHECKPOINTS, flow: FLOW_MANDATORY_CHECKPOINTS, unknown mode: their
+    union) must not be bypassed in any of the 4 shapes (process/delivery-loop.md
+    §4.2.2 / flow: process/flow-loop.md §4.3 / governance/constitution.md §1.7-D):
         omitted / emptied / disabled / overridden.
 
     The real charter shape (schemas/mission-charter.schema.json) does NOT
@@ -433,7 +502,7 @@ def _check_mandatory_checkpoints(charter: dict, report: Report) -> None:
             declared = set()
 
         # OMITTED: a default missing from an explicit enumeration.
-        for ckpt in MANDATORY_CHECKPOINTS:
+        for ckpt in checkpoints:
             if ckpt not in declared:
                 report.error(
                     "checkpoint_omitted",
@@ -449,7 +518,7 @@ def _check_mandatory_checkpoints(charter: dict, report: Report) -> None:
     # be emptied or carry a falsy enable/required toggle.
     for path, mapping in _iter_mappings(charter):
         for key, value in mapping.items():
-            if str(key) not in MANDATORY_CHECKPOINTS:
+            if str(key) not in checkpoints:
                 continue
             full = f"{path}.{key}" if path else str(key)
             if _is_falsy(value):
@@ -629,13 +698,16 @@ def _check_e2e_remediation_bound(charter: dict, report: Report) -> None:
         )
 
 
-def _reserved_checkpoint_ids() -> frozenset:
+def _reserved_checkpoint_ids(
+        checkpoints: tuple[str, ...] = MANDATORY_CHECKPOINTS) -> frozenset:
     """The set of engine checkpoint kinds a halt-condition id must NOT collide with:
-    the 9 MANDATORY_CHECKPOINTS ∪ campaign.KNOWN_CHECKPOINTS ∪ {halt_condition_met}.
+    the MODE's 9 MANDATORY_CHECKPOINTS ∪ campaign.KNOWN_CHECKPOINTS ∪
+    {halt_condition_met}. Parameterized by the mode tuple (delivery default keeps
+    every legacy report byte-identical; flow adds its own ids to the reserved set).
     KNOWN_CHECKPOINTS is imported lazily (heavy module) and only when a charter uses
     halt_conditions; if the import fails, fall back fail-closed to the MANDATORY set +
     the new kind (never silently weaken the collision guard)."""
-    reserved = set(MANDATORY_CHECKPOINTS) | {"halt_condition_met"}
+    reserved = set(checkpoints) | {"halt_condition_met"}
     try:
         import campaign as _cp  # engine-kit/orchestrator/campaign.py (on sys.path via _ORCH_DIR)
         reserved |= set(_cp.KNOWN_CHECKPOINTS)
@@ -644,7 +716,9 @@ def _reserved_checkpoint_ids() -> frozenset:
     return frozenset(reserved)
 
 
-def _check_halt_conditions(charter: dict, report: Report) -> None:
+def _check_halt_conditions(charter: dict, report: Report,
+                           checkpoints: tuple[str, ...] = MANDATORY_CHECKPOINTS
+                           ) -> None:
     """Phase-3 STATIC enforcement of autonomy.halt_conditions (design §3.6). NO-OP when
     the block is absent/empty (default-OFF, byte-identical to a pre-Phase-3 charter). For
     a present block it enforces the tighten-only invariants the JSON Schema cannot express:
@@ -666,7 +740,7 @@ def _check_halt_conditions(charter: dict, report: Report) -> None:
         report.error("halt_conditions_shape",
                      "autonomy.halt_conditions must be an array", "autonomy.halt_conditions")
         return
-    reserved = _reserved_checkpoint_ids()
+    reserved = _reserved_checkpoint_ids(checkpoints)
     seen: dict[str, int] = {}
     for idx, cond in enumerate(conditions):
         base = f"autonomy.halt_conditions[{idx}]"
@@ -889,6 +963,7 @@ def _check_connector_grants(
     *,
     connector_catalog_path: Optional[str] = None,
     skill_catalog_path: Optional[str] = None,
+    mode: str = MODE_DELIVERY,
 ) -> None:
     """Facet C connector grants — DEFAULT-DENY (role-configuration-contract.md §3/§5).
 
@@ -915,7 +990,7 @@ def _check_connector_grants(
 
     for role, cfg in _iter_roles(charter):
         base = f"tooling.{role}.connectors"
-        read_only = _role_is_read_only(role, cfg)
+        read_only = _role_is_read_only(role, cfg, mode)
         granted_ids: set[str] = set()
         connectors = cfg.get("connectors")
         has_connectors = isinstance(connectors, list)
@@ -1040,15 +1115,16 @@ def _role_tools_allow(cfg: dict) -> Optional[set[str]]:
 _TASK_SELECTABLE_ROLES = frozenset({"research", "deliver", "dev", "code_reviewer"})
 
 
-def _role_is_read_only(role: str, cfg: dict) -> bool:
+def _role_is_read_only(role: str, cfg: dict, mode: str = MODE_DELIVERY) -> bool:
     """A role is read-only iff its sandbox is read_only, OR it is a role whose
-    default sandbox is read_only (review/acceptance are read-only judges)."""
+    MODE default sandbox is read_only (delivery: review/acceptance — the exact
+    pre-flow set, registry-derived; flow: plan/plan_review)."""
     sandbox = cfg.get("sandbox")
     if sandbox == "read_only":
         return True
     if sandbox == "workspace_write":
         return False
-    return role in ("review", "acceptance")
+    return role in effective_roles.read_only_default_charter_keys(_mode_meta(mode))
 
 
 def _check_network_access(charter: dict, report: Report) -> None:
@@ -1080,7 +1156,9 @@ def _effective_harness(cfg: dict) -> Optional[str]:
 # (delivery-loop §4.2.4/§4.2.6). It is NOT model-diversity, so there is deliberately
 # no "same execution binding" check here (a stricter judge-diversity policy, if ever
 # wanted, belongs in a charter the adopter opts into — not the default gate).
-def _check_capability_gate(charter: dict, report: Report, *, model_registry_path: Optional[str] = None) -> None:
+def _check_capability_gate(charter: dict, report: Report, *,
+                           model_registry_path: Optional[str] = None,
+                           mode: str = MODE_DELIVERY) -> None:
     """Facet A capability gate (role-configuration-contract.md §4/§5).
 
     Fires ONLY for a role that declares the v2 execution fields
@@ -1088,14 +1166,21 @@ def _check_capability_gate(charter: dict, report: Report, *, model_registry_path
     only) is untouched. For each such role:
       - harness↔provider compatibility (claude_code→anthropic, codex→openai,
         headless→OpenAI-compatible/any) — mismatch ⇒ ERROR.
-      - Dev needs a file-editing coding-agent harness — headless ⇒ ERROR.
-      - structured-output floor: verdict roles require the model's
-        structured_output_tier ≥ medium ⇒ ERROR below; judgment roles recommend
-        high ⇒ WARN if exactly medium.
+      - Dev needs a file-editing coding-agent harness — headless ⇒ ERROR. Under
+        flow mode the SAME check covers flow deliver + qa (registry-derived
+        coding-agent set), so flow roles cannot evade it.
+      - structured-output floor: verdict roles (MODE-aware, registry-derived —
+        delivery: the exact pre-flow set; flow: plan/plan_review/deliver/qa)
+        require the model's structured_output_tier ≥ medium ⇒ ERROR below;
+        judgment roles recommend high ⇒ WARN if exactly medium.
       - unknown model (not in the registry) ⇒ WARN (can't verify capability).
     """
     registry = load_model_registry(model_registry_path)
     models = (registry or {}).get("models", {}) or {}
+    meta_mode = _mode_meta(mode)
+    verdict_roles = effective_roles.verdict_charter_keys(meta_mode)
+    judgment_roles = effective_roles.judgment_charter_keys(meta_mode)
+    coding_agent_roles = effective_roles.coding_agent_charter_keys(meta_mode)
 
     for role, cfg in _iter_roles(charter):
         harness = cfg.get("harness")
@@ -1127,15 +1212,27 @@ def _check_capability_gate(charter: dict, report: Report, *, model_registry_path
                     f"{base}.provider",
                 )
 
-        # --- Dev needs a coding-agent (file-editing) harness ------------------
-        if role == "dev" and isinstance(eff_harness, str) and eff_harness not in _CODING_AGENT_HARNESSES:
-            report.error(
-                "dev_needs_coding_agent",
-                f"Dev needs a coding-agent harness (claude_code/codex/kimi/cursor/aider) "
-                f"that can edit files; effective harness '{eff_harness}' cannot "
-                f"(role-configuration-contract.md §4)",
-                f"{base}.harness",
-            )
+        # --- File-editing roles need a coding-agent harness -------------------
+        # Delivery: exactly Dev (the pre-flow check, message byte-identical).
+        # Flow: deliver + qa (both write the workspace) — registry-derived.
+        if (role in coding_agent_roles and isinstance(eff_harness, str)
+                and eff_harness not in _CODING_AGENT_HARNESSES):
+            if role == "dev":
+                report.error(
+                    "dev_needs_coding_agent",
+                    f"Dev needs a coding-agent harness (claude_code/codex/kimi/cursor/aider) "
+                    f"that can edit files; effective harness '{eff_harness}' cannot "
+                    f"(role-configuration-contract.md §4)",
+                    f"{base}.harness",
+                )
+            else:
+                report.error(
+                    "flow_role_needs_coding_agent",
+                    f"flow role '{role}' needs a file-editing coding-agent harness "
+                    f"(claude_code/codex/kimi/cursor/aider); effective harness "
+                    f"'{eff_harness}' cannot edit files (flow PLAN §5.3)",
+                    f"{base}.harness",
+                )
 
         # --- FAIL CLOSED: a Facet-A role must be FULLY specified --------------
         # The runtime routes the triple (eff_harness, provider, model) and an
@@ -1291,7 +1388,7 @@ def _check_capability_gate(charter: dict, report: Report, *, model_registry_path
                 f"comment requires it)",
                 ref_loc)
 
-        if role in _VERDICT_ROLES:
+        if role in verdict_roles:
             tier = record.get("structured_output_tier")
             rank = _TIER_ORDER.get(str(tier), -1)
             floor = _TIER_ORDER["medium"]
@@ -1304,7 +1401,7 @@ def _check_capability_gate(charter: dict, report: Report, *, model_registry_path
                     f"(role-configuration-contract.md §4, model-agnostic verdict invariant)",
                     f"{base}.capability_ref" if isinstance(cap_ref, str) else f"{base}.model",
                 )
-            elif role in _JUDGMENT_ROLES and rank == floor:
+            elif role in judgment_roles and rank == floor:
                 report.warn(
                     "structured_output_recommended_high",
                     f"judgment role '{role}' is recommended a structured_output_tier "
@@ -1364,6 +1461,7 @@ def _check_skill_integrity(
     skill_catalog_path: Optional[str] = None,
     skill_vendor=None,
     repo_root: Optional[str] = None,
+    mode: str = MODE_DELIVERY,
 ) -> None:
     """Facet B skill integrity (role-configuration-contract.md §2/§5; anti-pattern
     #13). Fires ONLY for skills a role explicitly binds via tooling.<role>.skills[];
@@ -1524,7 +1622,7 @@ def _check_skill_integrity(
         reqs = cat_entry.get("tool_requirements") if cat_entry else None
         if isinstance(reqs, list) and reqs:
             allow = _role_tools_allow(cfg)
-            if allow is None and _role_is_read_only(role, cfg):
+            if allow is None and _role_is_read_only(role, cfg, mode):
                 allow = {"Read", "Grep", "Glob"}  # read-only default whitelist
             if allow is not None:
                 exceeded = [t for t in reqs if str(t) not in allow]
@@ -1699,17 +1797,255 @@ def _check_functional_e2e(charter: dict, report: Report) -> None:
             )
 
 
+# --------------------------------------------------------------------------- #
+# Flow-mode semantic checks (flow-orchestration PLAN §5.3). All are NO-OPs for a
+# clean charter of the other mode, so every legacy validation report is unchanged.
+# --------------------------------------------------------------------------- #
+#: Flow-only tooling keys (deliver is SHARED between modes; eval is not a role).
+_FLOW_ONLY_TOOLING_KEYS: tuple[str, ...] = tuple(sorted(
+    set(effective_roles.FLOW_ROLE_BY_CHARTER_KEY) - {"deliver"}))
+#: Legacy-only tooling keys a flow charter must not declare.
+_LEGACY_ONLY_TOOLING_KEYS: tuple[str, ...] = (
+    "research", "dev", "review", "acceptance", "e2e")
+#: The tooling keys a flow charter MUST declare (flow requires eval too — the
+#: deliver + triage eval gates run tooling.eval.cmd).
+_FLOW_REQUIRED_TOOLING_KEYS: tuple[str, ...] = (
+    "plan", "plan_review", "deliver", "qa", "eval")
+#: Glob shapes that make write_allowlist mean "everything" (= no allowlist).
+_ALLOWLIST_FORBIDDEN_GLOBS: frozenset[str] = frozenset(
+    {"**", "*", "/", ".", "./", "/**", "./**", "**/*", "/*"})
+
+
+def _check_flow_tooling_exclusivity(charter: dict, report: Report, mode: str) -> None:
+    """Semantic duplicate of the schema's mode-split tooling guards, with better
+    messages (PLAN §5.3): a flow charter must route exactly the flow surface
+    (plan/plan_review/deliver/qa/eval, no legacy-only keys); a delivery charter
+    must not declare a flow-only key. NO-OP for MODE_UNKNOWN (the unknown mode is
+    already its own ERROR; there is no coherent surface to check)."""
+    tooling = charter.get("tooling")
+    if not isinstance(tooling, dict):
+        return
+    if mode == MODE_FLOW:
+        for key in _LEGACY_ONLY_TOOLING_KEYS:
+            if key in tooling:
+                report.error(
+                    "flow_tooling_exclusivity",
+                    f"flow charter declares legacy-only tooling key '{key}'; a flow "
+                    f"charter routes ONLY {list(_FLOW_REQUIRED_TOOLING_KEYS)} — the "
+                    f"legacy 5-agent chain and the flow chain never mix in one "
+                    f"charter (flow PLAN §5.3)",
+                    f"tooling.{key}",
+                )
+        for key in _FLOW_REQUIRED_TOOLING_KEYS:
+            if key not in tooling:
+                report.error(
+                    "flow_tooling_missing",
+                    f"flow charter is missing required tooling key '{key}'; flow "
+                    f"requires {list(_FLOW_REQUIRED_TOOLING_KEYS)} (eval included — "
+                    f"the deliver/triage eval gates run tooling.eval.cmd) "
+                    f"(flow PLAN §5.3)",
+                    f"tooling.{key}",
+                )
+    elif mode == MODE_DELIVERY:
+        for key in _FLOW_ONLY_TOOLING_KEYS:
+            if key in tooling:
+                report.error(
+                    "flow_tooling_exclusivity",
+                    f"delivery (legacy) charter declares flow-only tooling key "
+                    f"'{key}'; flow roles require an explicit opt-in "
+                    f"(orchestration_mode: flow) — the two chains never mix "
+                    f"(flow PLAN §5.3)",
+                    f"tooling.{key}",
+                )
+
+
+def _check_flow_independence_pair(tooling: dict, checker: str, author: str,
+                                  report: Report) -> None:
+    """ERROR-level independence for one (checker, author) pair: the EFFECTIVE
+    harness (``harness`` with truthy ``agent_kind`` fallback — the exact runtime
+    routing idiom, shared helper ``_effective_harness``) must differ AND the model
+    must differ AND both sides must be PROVABLE (declared non-empty). Same harness
+    OR same model OR anything unprovable ⇒ ERROR — there is deliberately NO WARN
+    tier (flow PLAN F#4 / §4.4; the R1-resolved constitution-validator conflict)."""
+    ccfg = tooling.get(checker)
+    acfg = tooling.get(author)
+    if not isinstance(ccfg, dict) or not isinstance(acfg, dict):
+        return  # absence is _check_flow_tooling_exclusivity's finding
+    base = f"tooling.{checker}"
+    c_h, a_h = _effective_harness(ccfg), _effective_harness(acfg)
+    if c_h is None or a_h is None:
+        which = [r for r, h in ((checker, c_h), (author, a_h)) if h is None]
+        report.error(
+            "flow_independence",
+            f"independence of '{checker}' vs '{author}' is UNPROVABLE: role(s) "
+            f"{which} declare no effective harness (harness/agent_kind); an "
+            f"unprovable independence claim is an ERROR, not a warning "
+            f"(flow PLAN §4.4 / F#4)",
+            base,
+        )
+    elif c_h == a_h:
+        report.error(
+            "flow_independence",
+            f"'{checker}' and '{author}' route the SAME effective harness "
+            f"('{c_h}'); the flow checker must run a different harness than the "
+            f"author it judges (flow PLAN §4.4 / F#4 — no WARN tier)",
+            f"{base}.harness",
+        )
+    c_m, a_m = ccfg.get("model"), acfg.get("model")
+    c_ok = isinstance(c_m, str) and bool(c_m.strip())
+    a_ok = isinstance(a_m, str) and bool(a_m.strip())
+    if not c_ok or not a_ok:
+        which = [r for r, ok in ((checker, c_ok), (author, a_ok)) if not ok]
+        report.error(
+            "flow_independence",
+            f"independence of '{checker}' vs '{author}' is UNPROVABLE: role(s) "
+            f"{which} declare no model; an unprovable independence claim is an "
+            f"ERROR, not a warning (flow PLAN §4.4 / F#4)",
+            base,
+        )
+    elif c_m == a_m:
+        report.error(
+            "flow_independence",
+            f"'{checker}' and '{author}' declare the SAME model ('{c_m}'); the "
+            f"flow checker must run a different model than the author it judges "
+            f"(flow PLAN §4.4 / F#4 — no WARN tier)",
+            f"{base}.model",
+        )
+
+
+def _check_qa_independence(charter: dict, report: Report) -> None:
+    """Flow independence hard-check (ERROR level, both pairs): qa vs deliver AND
+    plan_review vs plan (flow PLAN §4.4 独立性硬检 / F#2+F#4)."""
+    tooling = charter.get("tooling")
+    if not isinstance(tooling, dict):
+        return
+    _check_flow_independence_pair(tooling, "qa", "deliver", report)
+    _check_flow_independence_pair(tooling, "plan_review", "plan", report)
+
+
+def _norm_glob(g: Any) -> str:
+    return str(g).strip().rstrip("/")
+
+
+def _check_qa_write_allowlist(charter: dict, report: Report) -> None:
+    """QA write-allowlist shape (flow PLAN §4.4/§5.3): present + non-empty (the
+    engine refuses to spawn QA without one); no '**'/repo-root glob (that is no
+    allowlist at all); disjoint from qa.do_not_touch (an entry cannot be both
+    writable and forbidden — literal, normalized comparison; glob-semantic overlap
+    is the runtime guard's territory)."""
+    tooling = charter.get("tooling")
+    qa = tooling.get("qa") if isinstance(tooling, dict) else None
+    if not isinstance(qa, dict):
+        return  # absence is _check_flow_tooling_exclusivity's finding
+    base = "tooling.qa.write_allowlist"
+    wl = qa.get("write_allowlist")
+    if not isinstance(wl, list) or not wl:
+        report.error(
+            "qa_write_allowlist",
+            f"tooling.qa.write_allowlist MUST be a non-empty array of globs (got "
+            f"{wl!r}); without it the engine refuses to spawn QA — QA writes are "
+            f"post-hoc gated against exactly this list (flow PLAN §4.4)",
+            base,
+        )
+        return
+    for idx, raw in enumerate(wl):
+        g = _norm_glob(raw)
+        if g in _ALLOWLIST_FORBIDDEN_GLOBS or not g:
+            report.error(
+                "qa_write_allowlist",
+                f"tooling.qa.write_allowlist[{idx}] = {raw!r} matches the whole "
+                f"repo (or nothing); a root/'**' glob is NOT an allowlist — name "
+                f"the QA-writable directories explicitly (flow PLAN §5.3)",
+                f"{base}[{idx}]",
+            )
+    dnt = qa.get("do_not_touch")
+    if isinstance(dnt, list):
+        overlap = sorted({_norm_glob(g) for g in wl} &
+                         {_norm_glob(g) for g in dnt})
+        if overlap:
+            report.error(
+                "qa_write_allowlist",
+                f"tooling.qa.write_allowlist and tooling.qa.do_not_touch overlap "
+                f"on {overlap}; an entry cannot be simultaneously writable and "
+                f"forbidden (flow PLAN §5.3)",
+                base,
+            )
+
+
+def _check_flow_loop_bounds(charter: dict, report: Report) -> None:
+    """Flow loop bounds (flow PLAN §5.3) — defense-in-depth strict-typing sibling
+    of the schema bounds (the schema is the primary authority; this covers the
+    bare/validate_semantics-only call path, and a bool can never masquerade as an
+    int — same discipline as the e2e_remediation pin check):
+      * tooling.qa.loop.max_rounds, when present, MUST be the strict integer 1..3;
+      * tooling.plan_review.nonconvergence_review_threshold, when present, MUST be
+        a strict integer >= 1."""
+    tooling = charter.get("tooling") if isinstance(charter.get("tooling"), dict) else {}
+    qa = tooling.get("qa") if isinstance(tooling.get("qa"), dict) else {}
+    loop = qa.get("loop") if isinstance(qa.get("loop"), dict) else {}
+    if "max_rounds" in loop:
+        mr = loop.get("max_rounds")
+        if type(mr) is not int or not (1 <= mr <= 3):
+            report.error(
+                "flow_loop_bounds",
+                f"tooling.qa.loop.max_rounds MUST be an integer in 1..3 (got "
+                f"{mr!r}); the QA cap is hard-bounded — over-cap continuation is a "
+                f"human decision at qa_round_cap_exceeded, never a charter value "
+                f"(flow PLAN §2 decision 3)",
+                "tooling.qa.loop.max_rounds",
+            )
+    pr = tooling.get("plan_review") if isinstance(tooling.get("plan_review"), dict) else {}
+    if "nonconvergence_review_threshold" in pr:
+        th = pr.get("nonconvergence_review_threshold")
+        if type(th) is not int or th < 1:
+            report.error(
+                "flow_loop_bounds",
+                f"tooling.plan_review.nonconvergence_review_threshold MUST be an "
+                f"integer >= 1 (got {th!r}); the nonconvergence checkpoint needs a "
+                f"real round threshold (flow PLAN §5.2)",
+                "tooling.plan_review.nonconvergence_review_threshold",
+            )
+
+
+def _check_plan_signoff_required(charter: dict, report: Report) -> None:
+    """Flow has EXACTLY two human gates — plan_signoff and flow_ship_signoff — and
+    neither is ever auto-advanced (v1 does no auto-ship; PLAN §2 decision 3). A
+    flow charter declaring ``autonomy.auto_pass_rules.clean_pass_auto_advance:
+    true`` claims a clean pass may advance without the human — which would read as
+    bypassing the signoff gates ⇒ ERROR. (The four §1.7-D bypass shapes against
+    ``plan_signoff``/``flow_ship_signoff`` themselves are covered by the
+    parameterized _check_mandatory_checkpoints scan.)"""
+    apr = (charter.get("autonomy") or {}).get("auto_pass_rules")
+    if isinstance(apr, dict) and apr.get("clean_pass_auto_advance") is True:
+        report.error(
+            "flow_plan_signoff_required",
+            "autonomy.auto_pass_rules.clean_pass_auto_advance is true on a flow "
+            "charter; flow's plan_signoff and flow_ship_signoff are HUMAN gates a "
+            "clean pass never advances past (flow PLAN §2 decision 3 — v1 has no "
+            "auto-ship)",
+            "autonomy.auto_pass_rules.clean_pass_auto_advance",
+        )
+
+
 def validate_semantics(charter: Any, report: Report, overrides: Optional[Overrides] = None) -> None:
     if not isinstance(charter, dict):
         report.error("structural", "charter root must be a mapping/object", "<root>")
         return
     ov = overrides or Overrides()
-    _check_mandatory_checkpoints(charter, report)
-    _check_acceptance_on_fix_required(charter, report)
-    _check_calibration_corollary(charter, report)
-    _check_adaptive_insert_bound(charter, report)
-    _check_e2e_remediation_bound(charter, report)
-    _check_halt_conditions(charter, report)   # Phase-3 (design §3.6) — NO-OP when absent
+    # Mode dispatch (flow PLAN §5.3): absent ⇒ delivery ⇒ the EXACT pre-flow check
+    # sequence (report-identical for every legacy charter); flow ⇒ shared checks +
+    # flow-only checks, legacy-only checks skipped; unknown ⇒ ERROR + strictest
+    # posture (union checkpoint set, all legacy checks kept).
+    mode = _orchestration_mode(charter, report)
+    checkpoints = CHECKPOINTS_BY_MODE[mode]
+    legacy = mode != MODE_FLOW
+    _check_mandatory_checkpoints(charter, report, checkpoints=checkpoints)
+    if legacy:
+        _check_acceptance_on_fix_required(charter, report)
+        _check_calibration_corollary(charter, report)
+        _check_adaptive_insert_bound(charter, report)
+        _check_e2e_remediation_bound(charter, report)
+    _check_halt_conditions(charter, report, checkpoints=checkpoints)
     _check_notifications(charter, report)     # Phase-3 (design §4)   — NO-OP when absent
     _check_eval_cwd_anchor(charter, report)   # ADVISORY WARN only — NO-OP when no eval.cmd
     # P-0a checks (fire ONLY when the relevant new charter fields are present):
@@ -1718,12 +2054,25 @@ def validate_semantics(charter: Any, report: Report, overrides: Optional[Overrid
         report,
         connector_catalog_path=ov.connector_catalog_path,
         skill_catalog_path=ov.skill_catalog_path,
+        mode=mode,
     )
-    _check_capability_gate(charter, report, model_registry_path=ov.model_registry_path)
-    _check_skill_integrity(charter, report, skill_catalog_path=ov.skill_catalog_path)
-    _check_mission_signal_profile(charter, report, skill_catalog_path=ov.skill_catalog_path)
+    _check_capability_gate(charter, report, model_registry_path=ov.model_registry_path,
+                           mode=mode)
+    _check_skill_integrity(charter, report, skill_catalog_path=ov.skill_catalog_path,
+                           mode=mode)
+    if legacy:
+        _check_mission_signal_profile(charter, report, skill_catalog_path=ov.skill_catalog_path)
     _check_network_access(charter, report)
-    _check_functional_e2e(charter, report)  # P-C
+    if legacy:
+        _check_functional_e2e(charter, report)  # P-C
+    # Mode-surface checks: exclusivity fires BOTH directions (a clean charter of
+    # either mode adds nothing); the remaining flow checks are flow-only.
+    _check_flow_tooling_exclusivity(charter, report, mode)
+    if mode == MODE_FLOW:
+        _check_qa_independence(charter, report)
+        _check_qa_write_allowlist(charter, report)
+        _check_flow_loop_bounds(charter, report)
+        _check_plan_signoff_required(charter, report)
     # Δ-19 / §1.7-F §A.3 static guard — cross-check the campaign plan (structural schema +
     # the gap_followup bounds/pin) when one is supplied via overrides; the charter-only
     # production path stays a no-op.
