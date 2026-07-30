@@ -10,8 +10,8 @@ review_cadence: every flow-orchestration cluster
 supersedes: []
 superseded_by: null
 load_discipline: on-demand
-size_target: 32KB
-split_trigger: if any section other than §4.3 grows past 8KB, split that section into a flow-loop extension doc; §4.3 (the canonical checkpoint contract, ~12KB) stays whole — splitting the contract would fragment its single canonical home
+size_target: 36KB
+split_trigger: if any section other than §4.3 grows past 8KB, split that section into a flow-loop extension doc; §4.3 (the canonical checkpoint contract, ~12KB) stays whole — splitting the contract would fragment its single canonical home. (PLAN §5.4 estimated ~20-24KB before §4.3 grew to its canonical size in G1; 36KB is the honest post-G3 budget.)
 notes: >
   The normative process doc for flow mode — the experimental 4-role chain
   (plan → plan-review → HUMAN plan signoff → deliver → qa/triage loop → HUMAN
