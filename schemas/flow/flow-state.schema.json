@@ -242,14 +242,23 @@
             "round": {"type": "integer", "minimum": 1}
           }
         },
+        "baseline_exempt_paths": {
+          "type": "object",
+          "additionalProperties": {"$ref": "#/$defs/sha256"},
+          "description": "The QA-allowlisted UNTRACKED artifacts (path → content sha) present when the current qa_round_baseline was captured — the exempt-path inventory that makes a revert_and_resume back to that baseline REPRODUCIBLE (the revert executor preserves exactly these untracked paths and deletes the rest; without the inventory any round-≥2 baseline whose fingerprint hashes exempt artifacts would be an unreachable revert target). Refreshed on every capture; verification authority stays the chassis post-effect fingerprint check."
+        },
         "quarantined_verdict": {
           "type": "object",
-          "required": ["path", "sha256", "round"],
+          "required": ["path", "sha256", "round", "workspace"],
           "additionalProperties": false,
           "properties": {
             "path": {"type": "string", "minLength": 1},
             "sha256": {"$ref": "#/$defs/sha256"},
-            "round": {"type": "integer", "minimum": 1}
+            "round": {"type": "integer", "minimum": 1},
+            "workspace": {
+              "$ref": "#/$defs/workspace_fingerprint",
+              "description": "The FULL workspace fingerprint at quarantine time (the epoch stamp): a quarantined verdict is reconsumable ONLY while the workspace still matches it exactly — after ANY workspace move (a revert, however it was applied, incl. across a crash) the verdict's observations are stale and it is DISCARDED; the round re-runs with a fresh QA spawn."
+            }
           }
         }
       }

@@ -304,8 +304,10 @@ def committing_triage(repo: str, round_n: int, dispositions: list, *,
                       msg: Optional[str] = None,
                       leave_dirty: Optional[dict] = None):
     """A CALLABLE canned triage response: commits ``files`` as the fix commit
-    and cites its REAL sha. With no accepted disposition pass files=None —
-    the verdict then carries commit_ref null and nothing changes."""
+    (staging ONLY those paths — the prompt's discipline: QA's uncommitted
+    allowlisted artifacts are never folded in) and cites its REAL sha. With
+    no accepted disposition pass files=None — the verdict then carries
+    commit_ref null and nothing changes."""
     def _spawn(role: str, prompt: str, schema: dict) -> dict:
         sha: Optional[str] = None
         if files:
@@ -314,7 +316,7 @@ def committing_triage(repo: str, round_n: int, dispositions: list, *,
                 os.makedirs(os.path.dirname(full) or repo, exist_ok=True)
                 with open(full, "w", encoding="utf-8") as fh:
                     fh.write(content)
-            git(repo, "add", "-A")
+            git(repo, "add", "--", *files.keys())
             git(repo, "commit", "-q", "-m",
                 msg or f"fix(scope): close qa R{round_n} findings")
             sha = git(repo, "rev-parse", "HEAD").strip()

@@ -38,7 +38,8 @@ FAILED tests/test_widget.py::test_import - KeyError: 'idempotency_key'
 
 ## Commit discipline
 - Commit the accepted fixes as ONE commit: `fix(scope): 闭合 qa 评审 R1 的 N×P0+M×P1` (N/M = the accepted counts).
-- The engine requires a CLEAN tree when you return — except QA's own uncommitted allowlisted artifacts, which you leave AS-IS (never edit, never delete). If EVERY disposition is rejected, change NOTHING and return commit_ref null.
+- Stage ONLY the paths you changed for the fix (`git add -- <paths>`); NEVER `git add -A` or `git add .` — QA's uncommitted allowlisted files must not be silently folded into your fix commit.
+- The engine requires a CLEAN tree when you return — except QA's own uncommitted allowlisted artifacts, which you leave AS-IS (never edit, never delete, never commit). If EVERY disposition is rejected, change NOTHING and return commit_ref null.
 - Never rewrite history past the round baseline.
 - The ENGINE then re-runs the eval gate: `cd "$EVAL_REPO_DIR" && pytest -q` (one bounded retry, then a human gate) before the next QA round.
 

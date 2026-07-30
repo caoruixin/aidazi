@@ -1162,11 +1162,43 @@ class FlowEngine:
         expected_post = executor(dict(eff.payload), eff.pre_fingerprint)
         post = workspace_fingerprint(self.repo_dir, allow_detached=True)
         if expected_post is not None and post.diff(expected_post):
-            raise self._gate_hard_fail(
-                f"external effect {kind!r} post-fingerprint mismatch — the "
-                f"effect did not land on its declared target "
-                f"(components: {', '.join(post.diff(expected_post))})",
-                self.state.state)
+            # Verification D-P1-1(b): the effect EXECUTED but did not land on
+            # its declared target — that is a half-done external effect, and
+            # it must stay RESUMABLE. The old _gate_hard_fail(...,
+            # self.state.state) here ran while the state was (by
+            # construction) HALTED at the pause being resolved, baking the
+            # literal 'halted' into halt_resume_state — a human `retry` then
+            # dead-ended as ENDED (rc11). Mirror the half-done branch above:
+            # carry the LIVE pause's resume target forward and escalate to
+            # inflight_recovery; the validated journal entry is orphaned by
+            # the superseded pause and never re-driven.
+            diff = post.diff(expected_post)
+            escalation_resume = ((self.state.halt or {}).get(
+                "halt_resume_state") or self.state.state)
+            self._fire_checkpoint(
+                CHECKPOINT_INFLIGHT_RECOVERY,
+                context_md=(
+                    f"External effect `{kind}` (idempotency key "
+                    f"`{eff.idempotency_key}`) EXECUTED but the workspace "
+                    f"does not match its declared target fingerprint — the "
+                    f"target is not reproducible from here.\n\n"
+                    + self._fingerprint_diff_md(expected_post, post, diff)),
+                options_md=("- respawn (confirm re-entry after reviewing "
+                            "the diff)\n"
+                            "- revert_and_resume (a corrected target "
+                            "fingerprint)\n"
+                            "- abort (rationale)"),
+                resume_state=escalation_resume,
+                reason=(f"external effect {kind!r} post-fingerprint "
+                        f"mismatch ({', '.join(diff)})"))
+            self._audit("effect_post_mismatch", {
+                "idempotency_key": eff.idempotency_key,
+                "action_kind": kind,
+                "decision_digest": entry.decision_digest,
+                "fingerprint_diff": diff,
+            })
+            self._save_state()  # commit the head through the trailing event
+            return False
         eff.status = EFFECT_DONE
         eff.post_fingerprint = post
         self._audit("effect_done", {

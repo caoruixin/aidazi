@@ -55,6 +55,7 @@ from quickfix.policy import ProtectedSurfaces  # noqa: E402
 
 try:
     from . import scope_guard  # noqa: E402
+    from .state import _path_content_sha  # noqa: E402,SLF001 — same content-hash the fingerprint's untracked entries use (inventory must match it)
     from .state import (  # noqa: E402
         FlowHardFail, WorkspaceFingerprint, workspace_fingerprint,
         worktree_status)
@@ -62,6 +63,7 @@ except ImportError:  # pragma: no cover - script execution (no package context)
     if _THIS_DIR not in sys.path:
         sys.path.insert(0, _THIS_DIR)
     import scope_guard  # noqa: E402
+    from state import _path_content_sha  # noqa: E402,SLF001
     from state import (  # noqa: E402
         FlowHardFail, WorkspaceFingerprint, workspace_fingerprint,
         worktree_status)
@@ -242,12 +244,29 @@ def capture_round_baseline(engine: Any) -> WorkspaceFingerprint:
     after the first QA write. ANY other dirt (the triage's own uncommitted
     work) ⇒ FlowHardFail — commits are the delivery unit. The FINGERPRINT
     itself still hashes the FULL workspace (including the exempt artifacts);
-    only head_oid + symbolic_ref are asserted between rounds."""
+    only head_oid + symbolic_ref are asserted between rounds.
+
+    The UNTRACKED exempt artifacts are additionally recorded as the
+    ``state.qa_loop.baseline_exempt_paths`` inventory (path → content sha):
+    a later ``revert_and_resume`` back to this baseline preserves exactly
+    the inventoried paths and deletes every other untracked file — without
+    the inventory a fingerprint that hashes exempt artifacts would be an
+    UNREPRODUCIBLE revert target (verification P1-1). Tracked-but-modified
+    exempt paths stay outside the inventory: ``git reset --hard`` restores
+    tracked content, and a genuinely unreproducible target escalates
+    through the chassis post-fingerprint check (resumable, never a
+    dead-end)."""
     from quickfix.globmatch import matches_any  # noqa: E402 - safe subset
     exempt = compile_allowlist(
         list(effective_write_allowlist(engine)) + [qa_report_glob(engine)])
-    dirty = sorted({p for _s, p in worktree_status(engine.repo_dir)
-                    if not matches_any(p, exempt)})
+    dirty: list[str] = []
+    inventory: dict[str, str] = {}
+    for status, path in worktree_status(engine.repo_dir):
+        if not matches_any(path, exempt):
+            dirty.append(path)
+        elif status == "??":
+            inventory[path] = _path_content_sha(engine.repo_dir, path)
+    dirty = sorted(set(dirty))
     if dirty:
         shown = ", ".join(dirty[:20])
         if len(dirty) > 20:
@@ -258,6 +277,9 @@ def capture_round_baseline(engine: Any) -> WorkspaceFingerprint:
             f"path(s): {shown}")
     fp = workspace_fingerprint(engine.repo_dir)  # strict: detached refused
     engine.state.qa_round_baseline = fp
+    if engine.state.qa_loop is None:
+        engine.state.qa_loop = {}
+    engine.state.qa_loop["baseline_exempt_paths"] = inventory
     return fp
 
 

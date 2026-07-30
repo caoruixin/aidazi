@@ -529,7 +529,12 @@ class EffectJournalTests(EngineTestBase):
         self.assertIn("effect_intent", types)
         self.assertIn("effect_done", types)
 
-    def test_effect_post_fingerprint_mismatch_hard_fails(self):
+    def test_effect_post_fingerprint_mismatch_escalates_resumably(self):
+        # Cluster D verification P1-1(b): the effect EXECUTED but missed its
+        # declared target — this is a half-done external effect and must
+        # stay RESUMABLE. The old behavior fired deliver_gate_hard_fail
+        # while state=='halted', baking 'halted' into halt_resume_state —
+        # a later human `retry` then dead-ended as ENDED (rc11).
         eng, fp = self._paused_at_inflight_recovery()
 
         def bad_executor(payload, pre_fp):
@@ -537,9 +542,20 @@ class EffectJournalTests(EngineTestBase):
             return WorkspaceFingerprint.from_dict(payload["target_fingerprint"])
         eng.register_effect_executor("revert_and_resume", bad_executor)
         dp = self._revert_decision(eng, fp)
-        with self.assertRaises(FlowHardFail) as ctx:
-            eng.ingest_decision(dp)
-        self.assertIn("post-fingerprint mismatch", ctx.exception.reason)
+        eng.ingest_decision(dp)  # no raise: a NEW recorded pause instead
+        halt = eng.state.halt
+        self.assertEqual(halt["checkpoint_id"], CHECKPOINT_INFLIGHT_RECOVERY)
+        # The LIVE pause's resume target is carried forward — never the
+        # literal 'halted' (the engine.py:1146 pattern, on this branch too).
+        self.assertEqual(halt["halt_resume_state"], STATE_DELIVER_PENDING)
+        self.assertIn("post-fingerprint mismatch", halt["reason"])
+        # The decision stays validated-not-applied; the superseded pause
+        # orphans it on later resumes (never a poisoned re-drive).
+        entry = eng.state.decision_journal[-1]
+        self.assertEqual(entry.phase, PHASE_VALIDATED)
+        self.assertEqual(entry.effect_journal[-1].status, EFFECT_INTENT)
+        types = [e["type"] for e in self.ledger_events()]
+        self.assertIn("effect_post_mismatch", types)
 
     def test_crash_after_intent_before_execute_redoes_effect(self):
         eng, fp = self._paused_at_inflight_recovery()

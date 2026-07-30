@@ -202,7 +202,12 @@ class HappyLoopTests(QALoopTestBase):
         self.assertIn("qa-env-r1-1: flaky DNS in the sandbox", results)
         self.assertIn("deliver-s", results)
         self.assertIn("feature.txt", results)
-        self.assertIn("qa/r1-notes.md", results)  # honest uncommitted list
+        # QA's evidence stays GENUINELY uncommitted (the triage staged only
+        # its own fix paths) and is honestly surfaced in the worktree
+        # section of the diff summary.
+        self.assertNotIn("qa/r1-notes.md",
+                         git(self.repo, "ls-files").splitlines())
+        self.assertIn("qa/r1-notes.md", results)
 
         # The ship checkpoint context carries the five binding values.
         cp = os.path.join(self.run_dir, eng.state.halt["checkpoint_path"])
@@ -779,6 +784,152 @@ class AllowlistViolationTests(QALoopTestBase):
         self.assertTrue(self.audit_events("qa_quarantine_released"))
         self.assertEqual(len(self.ledger().rounds_for(PHASE_QA)), 1)
 
+    def test_round2_revert_with_exempt_artifacts_in_baseline_succeeds(self):
+        # Verification probe D5 (P1-1a): the round-2 baseline's fingerprint
+        # hashes QA's uncommitted exempt evidence; the revert must PRESERVE
+        # exactly the inventoried artifacts (a blanket clean destroyed them
+        # and made the declared target unreachable forever).
+        eng = self.start_flow({
+            ("qa", 0): acting_qa(
+                self.repo, qa_verdict(1, [qa_finding("QA-1", "P0")]),
+                files={"qa/r1-notes.md": "evidence\n"}),
+            ("triage", 0): committing_triage(
+                self.repo, 1, [disposition("QA-1")],
+                files={"fix.txt": "fixed\n"}),
+            ("qa", 1): acting_qa(self.repo, qa_verdict(2, []),
+                                 files={"src/evil2.py": "evil\n"}),
+            ("qa", 2): qa_verdict(2, []),  # the round-2 RE-RUN
+        })
+        rc = eng.run(resume=True)
+        self.assertEqual(rc, EXIT_PAUSED)
+        self.assert_paused_at(eng, CHECKPOINT_QA_ALLOWLIST_VIOLATION)
+        # The baseline capture recorded the exempt-path inventory.
+        self.assertEqual(
+            list(eng.state.qa_loop["baseline_exempt_paths"]),
+            ["qa/r1-notes.md"])
+        target = eng.state.qa_round_baseline.to_dict()
+        self.decide(eng, "revert_and_resume", name="d-revert-d5",
+                    action_fields={"target_fingerprint": target})
+        # Applied CLEANLY: the evidence survives byte-exact, the violating
+        # write is gone, and the post-fingerprint verified the target.
+        with open(os.path.join(self.repo, "qa", "r1-notes.md")) as fh:
+            self.assertEqual(fh.read(), "evidence\n")
+        self.assertFalse(os.path.exists(
+            os.path.join(self.repo, "src", "evil2.py")))
+        entry = eng.state.decision_journal[-1]
+        self.assertEqual(entry.phase, "consumed")
+        self.assertEqual(entry.effect_journal[-1].status, "done")
+        self.assertEqual(entry.effect_journal[-1].post_fingerprint.to_dict(),
+                         target)
+        self.assertEqual(eng.state.state, STATE_QA_PENDING)
+        self.assertNotIn("quarantined_verdict", eng.state.qa_loop)
+        # The round RE-RUNS with a fresh spawn and closes clean.
+        rc = eng.run(resume=True)
+        self.assertEqual(rc, EXIT_PAUSED)
+        self.assert_paused_at(eng, CHECKPOINT_FLOW_SHIP_SIGNOFF)
+        self.assertEqual(
+            len([h for h in self.adapters["qa"].history
+                 if h["role"] == "qa"]), 3)  # r1, r2-violating, r2-rerun
+
+    def test_crash_interrupted_revert_discards_quarantine_and_respawns(self):
+        # Verification probe D6 (P1-2): a crash between the revert effect
+        # and the applied persist lands the human's revert on the
+        # inflight_recovery pause — the quarantined verdict must STILL be
+        # discarded (action-kind keyed + workspace-epoch stamp) and the
+        # round must re-run with a fresh spawn; the tainted verdict is
+        # never laundered back in.
+        eng = self.drive_to_violation(files={"src/evil.py": "evil\n"})
+        target = eng.state.qa_round_baseline.to_dict()
+
+        class Crash(RuntimeError):
+            pass
+
+        def crashing_applier(entry):
+            raise Crash("crash after effect execution, before apply")
+        eng._decision_appliers["revert_and_resume"] = crashing_applier
+        with self.assertRaises(Crash):
+            self.decide(eng, "revert_and_resume", name="d-revert-d6",
+                        action_fields={"target_fingerprint": target})
+        # The revert effect DID land before the crash.
+        self.assertFalse(os.path.exists(
+            os.path.join(self.repo, "src", "evil.py")))
+        # Rebuild over the same run home: the half-done effect escalates.
+        eng2 = self.engine({})
+        rc2 = eng2.run(resume=True)
+        self.assertEqual(rc2, EXIT_PAUSED)
+        self.assert_paused_at(eng2, CHECKPOINT_INFLIGHT_RECOVERY)
+        # The human resolves the RECOVERY pause with the same revert —
+        # the quarantine is discarded on the action KIND, not the
+        # checkpoint id (audited), and the flow re-enters qa_pending.
+        self.decide(eng2, "revert_and_resume", name="d-revert-d6b",
+                    action_fields={"target_fingerprint": target})
+        self.assertEqual(eng2.state.state, STATE_QA_PENDING)
+        self.assertNotIn("quarantined_verdict", eng2.state.qa_loop)
+        self.assertTrue(any(
+            "revert_and_resume applied" in e["payload"].get("reason", "")
+            for e in self.audit_events("qa_quarantine_discarded")))
+        # Fresh spawn on the re-run; the tainted verdict never reconsumed.
+        eng3 = self.engine({("qa", 0): qa_verdict(1, [])})
+        rc3 = eng3.run(resume=True)
+        self.assertEqual(rc3, EXIT_PAUSED)
+        self.assert_paused_at(eng3, CHECKPOINT_FLOW_SHIP_SIGNOFF)
+        self.assertEqual(self.audit_events("qa_quarantine_reconsume"), [])
+        qa_spawns = [e for e in self.audit_events("spawn")
+                     if e["payload"].get("role") == "qa"]
+        self.assertEqual(len(qa_spawns), 2)
+
+    def test_unreproducible_revert_escalates_resumably_then_respawns(self):
+        # P1-1(b) at the QA gate: an inventoried artifact whose CONTENT was
+        # modified after the baseline makes the target unreproducible — the
+        # post-fingerprint mismatch must be a RESUMABLE inflight_recovery
+        # (the old path baked 'halted' into halt_resume_state and a human
+        # retry dead-ended as rc11 with the quarantine stranded), with the
+        # evidence left intact; a respawn resolution then re-runs the round
+        # and the workspace-epoch stamp discards the stale quarantine.
+        eng = self.start_flow({
+            ("qa", 0): acting_qa(
+                self.repo, qa_verdict(1, [qa_finding("QA-1", "P0")]),
+                files={"qa/r1-notes.md": "evidence v1\n"}),
+            ("triage", 0): committing_triage(
+                self.repo, 1, [disposition("QA-1")],
+                files={"fix.txt": "fixed\n"}),
+            ("qa", 1): acting_qa(self.repo, qa_verdict(2, []),
+                                 files={"src/evil2.py": "evil\n"}),
+            ("qa", 2): qa_verdict(2, []),
+        })
+        rc = eng.run(resume=True)
+        self.assertEqual(rc, EXIT_PAUSED)
+        self.assert_paused_at(eng, CHECKPOINT_QA_ALLOWLIST_VIOLATION)
+        target = eng.state.qa_round_baseline.to_dict()
+        # The inventoried evidence is MODIFIED while the pause is open —
+        # the recorded target is now unreproducible.
+        with open(os.path.join(self.repo, "qa", "r1-notes.md"), "w") as fh:
+            fh.write("evidence TAMPERED\n")
+        self.decide(eng, "revert_and_resume", name="d-revert-mm",
+                    action_fields={"target_fingerprint": target})
+        self.assert_paused_at(eng, CHECKPOINT_INFLIGHT_RECOVERY)
+        self.assertEqual(eng.state.halt["halt_resume_state"],
+                         STATE_QA_PENDING)
+        self.assertIn("post-fingerprint mismatch", eng.state.halt["reason"])
+        # Evidence intact (never deleted), the violating write gone.
+        self.assertTrue(os.path.isfile(
+            os.path.join(self.repo, "qa", "r1-notes.md")))
+        self.assertFalse(os.path.exists(
+            os.path.join(self.repo, "src", "evil2.py")))
+        # Human respawn → the epoch stamp discards the stale quarantine and
+        # the round re-runs with a fresh spawn.
+        self.decide(eng, "respawn", name="d-respawn-mm")
+        rc = eng.run(resume=True)
+        self.assertEqual(rc, EXIT_PAUSED)
+        self.assert_paused_at(eng, CHECKPOINT_FLOW_SHIP_SIGNOFF)
+        self.assertEqual(self.audit_events("qa_quarantine_reconsume"), [])
+        self.assertTrue(any(
+            "workspace moved" in e["payload"].get("reason", "")
+            for e in self.audit_events("qa_quarantine_discarded")))
+        self.assertEqual(
+            len([h for h in self.adapters["qa"].history
+                 if h["role"] == "qa"]), 3)
+
     def test_extend_allowlist_delta_must_be_complete(self):
         eng = self.drive_to_violation(
             files={"notes/extra.md": "harmless side notes\n"})
@@ -866,6 +1017,37 @@ class ShipTests(QALoopTestBase):
         self.assertEqual(eng.state.state, STATE_HALTED)
         self.assertIn("found a market blocker", eng.state.halt["reason"])
         self.assertEqual(eng.state.halt["halt_resume_state"], "")
+
+    def test_uncommitted_tracked_edit_blocks_ship_signing(self):
+        # D-P2-2: an uncommitted tracked edit between the rc10 pause and
+        # the signing act is invisible to all five bindings — signing
+        # refuses until the human commits or reverts it.
+        eng = self.drive_to_ship_gate()
+        with open(os.path.join(self.repo, "feature.txt"), "a") as fh:
+            fh.write("sneaky post-QA edit\n")
+        with self.assertRaises(FlowHardFail) as ctx:
+            flow_qa.sign_ship(eng, signer="human")
+        self.assertIn("commit or revert", ctx.exception.reason)
+        self.assertIn("feature.txt", ctx.exception.reason)
+        # Reverting the edit unblocks the signing act.
+        git(self.repo, "checkout", "-q", "--", "feature.txt")
+        decision, dpath = flow_qa.sign_ship(eng, signer="human")
+        eng.ingest_decision(dpath)
+        self.assertEqual(eng.run(resume=True), EXIT_DONE)
+
+    def test_dirt_between_authoring_and_ingest_refused_at_consume(self):
+        # The consume path re-checks (a provided decision file bypasses
+        # sign_ship; dirt can also appear after authoring).
+        eng = self.drive_to_ship_gate()
+        _decision, dpath = flow_qa.sign_ship(eng, signer="human")
+        with open(os.path.join(self.repo, "feature.txt"), "a") as fh:
+            fh.write("dirt after authoring\n")
+        journal_before = len(eng.state.decision_journal)
+        with self.assertRaises(FlowHardFail) as ctx:
+            eng.ingest_decision(dpath)
+        self.assertIn("commit or revert", ctx.exception.reason)
+        self.assertEqual(len(eng.state.decision_journal), journal_before)
+        self.assert_paused_at(eng, CHECKPOINT_FLOW_SHIP_SIGNOFF)
 
     def test_sign_ship_refused_off_gate(self):
         eng = self.engine(self.base_canned())

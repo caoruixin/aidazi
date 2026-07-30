@@ -55,6 +55,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import shutil
 import sys
 from typing import Any, Optional, Sequence
 
@@ -81,7 +82,7 @@ try:
         DETACHED, PHASE_VALIDATED, ROLE_QA, ROLE_TRIAGE, STATE_DONE,
         STATE_HALTED, STATE_QA_PENDING, STATE_SHIP_SIGNOFF_PENDING,
         STATE_TRIAGE_FIX_PENDING, FlowHardFail, WorkspaceFingerprint,
-        workspace_fingerprint)
+        workspace_fingerprint, worktree_status)
 except ImportError:  # pragma: no cover - script execution (no package context)
     if _THIS_DIR not in sys.path:
         sys.path.insert(0, _THIS_DIR)
@@ -100,7 +101,7 @@ except ImportError:  # pragma: no cover - script execution (no package context)
         DETACHED, PHASE_VALIDATED, ROLE_QA, ROLE_TRIAGE, STATE_DONE,
         STATE_HALTED, STATE_QA_PENDING, STATE_SHIP_SIGNOFF_PENDING,
         STATE_TRIAGE_FIX_PENDING, FlowHardFail, WorkspaceFingerprint,
-        workspace_fingerprint)
+        workspace_fingerprint, worktree_status)
 
 CHECKPOINT_QA_ALLOWLIST_VIOLATION = "qa_allowlist_violation"
 CHECKPOINT_QA_TRIAGE_DEADLOCK = "qa_triage_deadlock"
@@ -138,6 +139,37 @@ def results_path(engine: Any) -> str:
         raise FlowHardFail("no PLAN document recorded in state — the ship "
                            "summary has no plan-dir sidecar home (fail-closed)")
     return os.path.join(engine.repo_dir, rel, RESULTS_FILENAME)
+
+
+def assert_ship_worktree_clean(engine: Any) -> None:
+    """Verification D-P2-2: the five ship bindings see only HEAD/PLAN/
+    ledger/RESULTS — an uncommitted TRACKED edit made between the rc10
+    pause and the signing act is invisible to all of them. Signing therefore
+    requires a worktree clean except (a) QA's allowlisted evidence
+    artifacts (the same exemption as the round-baseline gate) and (b) the
+    engine's own RESULTS.md sidecar. Anything else ⇒ refusal telling the
+    human to commit or revert first."""
+    try:
+        from . import allowlist as _allowlist  # noqa: E402
+    except ImportError:  # pragma: no cover - script execution
+        import allowlist as _allowlist  # noqa: E402
+    from quickfix.globmatch import matches_any  # noqa: E402 - safe subset
+    exempt = _allowlist.compile_allowlist(
+        list(_allowlist.effective_write_allowlist(engine))
+        + [_allowlist.qa_report_glob(engine)])
+    results_rel = os.path.relpath(results_path(engine),
+                                  engine.repo_dir).replace(os.sep, "/")
+    dirty = sorted({p for _s, p in worktree_status(engine.repo_dir)
+                    if p != results_rel and not matches_any(p, exempt)})
+    if dirty:
+        shown = ", ".join(dirty[:20])
+        if len(dirty) > 20:
+            shown += f" (+{len(dirty) - 20} more)"
+        raise FlowHardFail(
+            f"ship signing refused: the worktree carries uncommitted "
+            f"non-QA change(s) INVISIBLE to the five ship bindings: {shown} "
+            f"— commit or revert them first, then sign at the ship gate "
+            f"(fail-closed)")
 
 
 def live_ship_bindings(engine: Any) -> tuple[dict, list[str]]:
@@ -251,6 +283,7 @@ def sign_ship(engine: Any, *, signer: str) -> tuple[dict, str]:
         raise FlowHardFail(
             f"--sign-ship refused: plan signoff is {status} "
             f"({'; '.join(reasons)})")
+    assert_ship_worktree_clean(engine)  # D-P2-2: no invisible tracked edits
     bindings, problems = live_ship_bindings(engine)
     if problems:
         raise FlowHardFail("--sign-ship refused: " + "; ".join(problems))
@@ -387,19 +420,37 @@ class QALoop:
         reconsumed = False
         quar = qa.get("quarantined_verdict")
         if quar is not None:
-            if int(quar.get("round", -1)) == round_n:
-                verdict = self._load_quarantined(quar)
-                reconsumed = True
-                eng._audit("qa_quarantine_reconsume", {
-                    "round": round_n, "path": quar.get("path")})
-            else:
+            stamp_diff = self._quarantine_stamp_diff(quar)
+            if int(quar.get("round", -1)) != round_n:
                 # A quarantine record for another round is stale bookkeeping
                 # (superseded pause) — discard, never consume.
                 qa.pop("quarantined_verdict", None)
                 eng._audit("qa_quarantine_discarded", {
                     "recorded_round": quar.get("round"),
-                    "expected_round": round_n})
+                    "expected_round": round_n,
+                    "reason": "round mismatch"})
                 eng._save_state()
+            elif stamp_diff is not None:
+                # Verification D-P1-2: the workspace-epoch stamp moved — a
+                # revert (however it was applied, INCLUDING across a crash
+                # where the revert decision landed on the inflight_recovery
+                # pause) restored the baseline, so the quarantined verdict's
+                # observations are STALE. It is discarded, never laundered
+                # back in; the round RE-RUNS with a fresh QA spawn
+                # (flow-loop.md §4.3 qa_allowlist_violation).
+                qa.pop("quarantined_verdict", None)
+                eng._audit("qa_quarantine_discarded", {
+                    "recorded_round": quar.get("round"),
+                    "expected_round": round_n,
+                    "reason": "workspace moved since quarantine "
+                              "(stale evidence)",
+                    "fingerprint_diff": stamp_diff})
+                eng._save_state()
+            else:
+                verdict = self._load_quarantined(quar)
+                reconsumed = True
+                eng._audit("qa_quarantine_reconsume", {
+                    "round": round_n, "path": quar.get("path")})
         if verdict is None:
             report_dir = allowlist.qa_report_dir(eng, round_n)
             os.makedirs(report_dir, exist_ok=True)
@@ -567,6 +618,18 @@ class QALoop:
             check=False)
         return rc == 0
 
+    def _quarantine_stamp_diff(self, quar: dict) -> Optional[list[str]]:
+        """None iff the workspace STILL matches the quarantine-time epoch
+        stamp exactly; else the differing fingerprint components (a missing
+        stamp counts as fully stale — fail-closed)."""
+        stamp = quar.get("workspace")
+        if not stamp:
+            return list(WorkspaceFingerprint.__dataclass_fields__)
+        current = workspace_fingerprint(self.engine.repo_dir,
+                                        allow_detached=True)
+        return (WorkspaceFingerprint.from_dict(stamp).diff(current)
+                or None)
+
     def _load_quarantined(self, quar: dict) -> dict:
         eng = self.engine
         path = os.path.join(eng.run_dir, str(quar.get("path")))
@@ -651,8 +714,14 @@ class QALoop:
         qa = self.qa_state()
         rel, sha = self._write_round_json(round_n, "verdict.quarantined.json",
                                           verdict)
+        # The workspace-EPOCH stamp (D-P1-2): the verdict is reconsumable
+        # only while the workspace still matches the state it was produced
+        # against; any later move (a revert, even one applied across a
+        # crash) makes it stale evidence and forces a fresh QA spawn.
+        stamp = workspace_fingerprint(eng.repo_dir, allow_detached=True)
         qa["quarantined_verdict"] = {"path": rel, "sha256": sha,
-                                     "round": round_n}
+                                     "round": round_n,
+                                     "workspace": stamp.to_dict()}
         base = st.qa_round_baseline
         target_md = json.dumps(base.to_dict(), indent=2, sort_keys=True)
         path, _digest = eng._fire_checkpoint(
@@ -1194,6 +1263,10 @@ class QALoop:
             raise FlowHardFail(
                 f"ship decision refused — plan signoff is {status}: "
                 + "; ".join(reasons))
+        # D-P2-2 on the CONSUME path too: a provided ship decision file
+        # bypasses sign_ship, and dirt can also appear between authoring
+        # and ingestion — the single consume authority re-checks.
+        assert_ship_worktree_clean(eng)
         live, problems = live_ship_bindings(eng)
         if problems:
             raise FlowHardFail(
@@ -1353,11 +1426,23 @@ class QALoop:
         st.state = STATE_HALTED
 
     def apply_revert_and_resume(self, entry: Any) -> None:
-        """Quarantine-aware wrapper over the chassis applier: a revert that
-        resolves a qa_allowlist_violation DISCARDS the quarantined verdict
-        (the QA round re-runs against the restored baseline)."""
-        if entry.checkpoint_id == CHECKPOINT_QA_ALLOWLIST_VIOLATION:
-            self.qa_state().pop("quarantined_verdict", None)
+        """Quarantine-aware wrapper over the chassis applier: ANY applied
+        revert DISCARDS a live quarantined verdict — keyed on the ACTION
+        KIND, not the checkpoint id (D-P1-2: after a crash between the
+        revert effect and the applied persist, the human's revert decision
+        lands on the inflight_recovery pause, and a checkpoint-id key would
+        skip the discard, laundering the tainted verdict back in through
+        reconsume). The workspace-epoch stamp on the quarantine is the
+        second, independent guard on the reconsume path itself. The QA
+        round re-runs against the restored baseline with a FRESH spawn."""
+        qa = self.qa_state()
+        quar = qa.pop("quarantined_verdict", None)
+        if quar is not None:
+            self.engine._audit("qa_quarantine_discarded", {
+                "recorded_round": quar.get("round"),
+                "reason": "revert_and_resume applied — the QA round "
+                          "re-runs with a fresh spawn",
+                "resolved_checkpoint": entry.checkpoint_id})
         self.engine._apply_revert_and_resume(entry)
 
     # ------------------------------------------------------------------ #
@@ -1367,11 +1452,18 @@ class QALoop:
             self, payload: dict,
             pre_fp: WorkspaceFingerprint) -> Optional[WorkspaceFingerprint]:
         """The REAL git revert: restore tracked content/index/HEAD to the
-        target fingerprint's commit+branch and remove untracked files (never
-        ignored ones — engine artifacts in ignored paths survive). Returns
-        the target fingerprint; the chassis verifies the post-effect
-        workspace against it component-by-component — an unreproducible
-        target (e.g. one recorded over a dirty tree) fails closed there."""
+        target fingerprint's commit+branch and remove untracked files —
+        EXCEPT the ``baseline_exempt_paths`` inventory (D-P1-1a): a round-≥2
+        baseline's fingerprint hashes QA's legitimately-uncommitted
+        allowlisted artifacts, so a blanket ``git clean`` would both destroy
+        QA's evidence and make the declared target unreachable (the
+        post-verify could never match). Ignored paths are never touched
+        (engine artifacts in ignored dirs survive). Returns the target
+        fingerprint; the chassis verifies the post-effect workspace against
+        it component-by-component — a genuinely unreproducible target (e.g.
+        an inventoried artifact whose content was later modified) escalates
+        there as a RESUMABLE inflight_recovery (D-P1-1b), with the evidence
+        left intact."""
         eng = self.engine
         tf = WorkspaceFingerprint.from_dict(
             dict(payload.get("target_fingerprint") or {}))
@@ -1389,12 +1481,46 @@ class QALoop:
         git(["update-ref", tf.symbolic_ref, tf.head_oid])
         git(["symbolic-ref", "HEAD", tf.symbolic_ref])
         git(["reset", "--hard", "-q", tf.head_oid])
-        git(["clean", "-ffd", "-q"])
+        preserved, removed = self._remove_untracked_except_inventory()
         eng._audit("revert_executed", {
             "target_head": tf.head_oid,
             "target_ref": tf.symbolic_ref,
+            "untracked_removed": removed,
+            "untracked_preserved": preserved,
         })
         return tf
+
+    def _remove_untracked_except_inventory(self) -> tuple[list[str],
+                                                          list[str]]:
+        """Delete every untracked (never ignored) path EXCEPT the
+        ``baseline_exempt_paths`` inventory keys — the artifacts the current
+        round baseline's fingerprint expects to exist. Returns
+        (preserved, removed) path lists (audited)."""
+        eng = self.engine
+        inventory = set(((eng.state.qa_loop or {})
+                         .get("baseline_exempt_paths") or {}))
+        preserved: list[str] = []
+        removed: list[str] = []
+        for status, path in worktree_status(eng.repo_dir):
+            if status != "??":
+                continue  # reset --hard already restored tracked content
+            if path in inventory:
+                preserved.append(path)
+                continue
+            full = os.path.join(eng.repo_dir, path)
+            try:
+                if os.path.islink(full) or os.path.isfile(full):
+                    os.unlink(full)
+                elif os.path.isdir(full):
+                    # an untracked dir git refused to recurse into (a nested
+                    # repo / would-be gitlink) — remove it whole.
+                    shutil.rmtree(full)
+            except OSError as exc:
+                raise FlowHardFail(
+                    f"revert could not remove untracked path {path!r}: {exc} "
+                    f"(fail-closed)")
+            removed.append(path)
+        return sorted(preserved), sorted(removed)
 
     def exec_extend_allowlist(
             self, payload: dict,
@@ -1464,6 +1590,7 @@ __all__ = [
     "ENV_FIXTURE_PREFIX",
     "RESULTS_FILENAME",
     "results_path",
+    "assert_ship_worktree_clean",
     "live_ship_bindings",
     "render_reverify_context",
     "sign_ship",
