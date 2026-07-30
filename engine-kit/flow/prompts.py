@@ -65,8 +65,8 @@ def finding_id_stability_block() -> str:
         "  renumber a surviving finding.\n"
         "- New issues get NEW ids; never recycle the id of a closed finding.\n"
         "- If id stability is broken anyway, the engine folds findings by a\n"
-        "  (severity, first-evidence-file) heuristic and round arithmetic is\n"
-        "  judged against the folded identity.\n"
+        "  (severity, first-evidence-file, category) heuristic and round\n"
+        "  arithmetic is judged against the folded identity.\n"
     )
 
 

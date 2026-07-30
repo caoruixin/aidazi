@@ -261,12 +261,16 @@ class PlanLoop:
             "version_path": os.path.join("docs", "plans", eng.flow_id,
                                          f"PLAN.v{round_n}.md")})
 
-        # Skill self-selection (fail-closed; cumulative; audited).
+        # Skill self-selection (fail-closed; cumulative; audited). The cap is
+        # enforced against the CUMULATIVE grant set (verification P1): ids
+        # already granted in earlier rounds count toward the cap, so
+        # successive rounds cannot ratchet past MAX_PLAN_REQUESTED_SKILLS.
         requested = verdict.get("requested_skills") or []
-        accepted_new, rejected_new = skills_select.validate_requested_skills(
-            requested, self.catalog(), charter=eng.charter)
         grant = st.skill_grant or {"requested": [], "accepted": [],
                                    "rejected": []}
+        accepted_new, rejected_new = skills_select.validate_requested_skills(
+            requested, self.catalog(), charter=eng.charter,
+            already_accepted=grant["accepted"])
         for sid in requested if isinstance(requested, (list, tuple)) else []:
             sid = str(sid)
             if sid not in grant["requested"]:

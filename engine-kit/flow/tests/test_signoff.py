@@ -148,6 +148,25 @@ class StampTests(SignoffTestBase):
             signoff.sign_plan(eng, signer="tester")
         self.assertIn("not PASSed", ctx.exception.reason)
 
+    def test_sign_refused_on_tampered_ledger_derived_count(self):
+        # Verification P2-4: sign_plan RECOMPUTES the blocking count from the
+        # folded findings — a hand-edited ledger that smuggles an open P0 in
+        # while keeping the stored derived_blocking_count at 0 must not sign.
+        eng = self.at_signoff_gate()
+        ledger_path = os.path.join(self.run_dir, "round-ledger.json")
+        with open(ledger_path, encoding="utf-8") as fh:
+            doc = json.load(fh)
+        last = doc["rounds"][-1]
+        last["findings"].append({"id": "SMUGGLED-P0", "severity": "P0",
+                                 "status": "open", "first_seen_round": 1})
+        self.assertEqual(last["derived_blocking_count"], 0)  # stored field lies
+        with open(ledger_path, "w", encoding="utf-8") as fh:
+            json.dump(doc, fh)
+        with self.assertRaises(FlowHardFail) as ctx:
+            signoff.sign_plan(eng, signer="tester")
+        self.assertIn("not PASSed", ctx.exception.reason)
+        self.assertIn("1 blocking", ctx.exception.reason)
+
     def test_sign_refused_on_out_of_band_plan_edit(self):
         eng = self.at_signoff_gate()
         with open(self.plan_path(), "a", encoding="utf-8") as fh:

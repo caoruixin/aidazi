@@ -444,6 +444,37 @@ class SkillFlowTests(PlanLoopTestBase):
         # the signed charter object itself was never mutated.
         self.assertNotIn("skills", self.charter["tooling"]["plan"])
 
+    def test_cap_is_cumulative_across_rounds(self):
+        # Verification P1: 4 accepted in round 1 must EXHAUST the cap — a
+        # later round's extra request is rejected as over-cap, while
+        # re-requesting an ALREADY-granted id stays idempotent (no overflow).
+        four = ["writing-plans", "brainstorming",
+                "architecture-decision-records", "test-driven-development"]
+        canned = {
+            ("plan", 0): plan_verdict(1, requested=four),
+            ("plan", 1): plan_verdict(
+                2, respond_to=["PR-1"],
+                requested=["using-git-worktrees", "writing-plans"]),
+            ("plan_review", 0): review_verdict(1, [finding("PR-1", "P1")]),
+            ("plan_review", 1): review_verdict(2, []),
+        }
+        eng, rc = self.start_and_proceed(canned)
+        self.assertEqual(rc, EXIT_PAUSED)
+        grant = eng.state.skill_grant
+        self.assertEqual(sorted(grant["accepted"]), sorted(four))
+        self.assertEqual(len(grant["accepted"]), 4)  # never ratchets past 4
+        self.assertEqual(grant["rejected"][0]["id"], "using-git-worktrees")
+        self.assertIn("cumulative", grant["rejected"][0]["reason"])
+        # the overflow rejection is audited like every other rejection.
+        events = self.audit_events(eng, "skill_grant")
+        self.assertEqual(events[1]["payload"]["rejected"][0]["id"],
+                         "using-git-worktrees")
+        # exactly the four cap-bounded grants mount on deliver — not five.
+        deliver_cfg = effective_roles.resolve_role_config(
+            self.loop.charter_for_spawn("deliver"), "deliver")
+        self.assertEqual(sorted(s.id for s in deliver_cfg.skills),
+                         sorted(four))
+
     def test_disabled_charter_skills_reject_grants(self):
         charter = flow_charter()
         charter["tooling"]["plan"]["skills"] = {"mode": "disable"}
@@ -451,6 +482,54 @@ class SkillFlowTests(PlanLoopTestBase):
             ["writing-plans"], skills_select.load_catalog(), charter=charter)
         self.assertEqual(accepted, [])
         self.assertIn("disable", rejected[0]["reason"])
+
+
+class DenylistTripwireTests(unittest.TestCase):
+    """Verification P2-6: a TRIPWIRE (not a classifier) tying future
+    skills/registry.yaml additions to AUTHOR_MOUNT_DENYLIST. Every catalog
+    entry whose id or title carries a judge/review/eval-flavored marker
+    (simple case-insensitive substring over id + title) must be either in the
+    denylist or in the explicit ALLOW_WITH_RATIONALE map below — so a newly
+    vendored judge-flavored skill fails the suite until a human triages it
+    into one of the two maps."""
+
+    MARKERS = ("review", "judge", "eval", "acceptance", "verification",
+               "critique", "audit")
+
+    #: id → written rationale for why an author-mount is acceptable DESPITE a
+    #: marker hit. Empty today; additions require the rationale string.
+    ALLOW_WITH_RATIONALE: dict = {}
+
+    def test_judge_flavored_catalog_entries_are_triaged(self):
+        catalog = skills_select.load_catalog()
+        untriaged = []
+        for section in ("skills", "authored"):
+            for sid, entry in (catalog.get(section) or {}).items():
+                title = str((entry or {}).get("title", ""))
+                haystack = f"{sid} {title}".lower()
+                if not any(m in haystack for m in self.MARKERS):
+                    continue
+                if sid in skills_select.AUTHOR_MOUNT_DENYLIST:
+                    continue
+                if self.ALLOW_WITH_RATIONALE.get(sid):
+                    continue
+                untriaged.append(sid)
+        self.assertEqual(
+            untriaged, [],
+            f"judge/review/eval-flavored catalog entries not triaged: "
+            f"{untriaged} — add each to skills_select.AUTHOR_MOUNT_DENYLIST "
+            f"(barred from author roles, with rationale) or to this test's "
+            f"ALLOW_WITH_RATIONALE (author-mount acceptable, with rationale)")
+
+    def test_denylist_entries_all_carry_rationales_and_exist_in_catalog(self):
+        catalog = skills_select.load_catalog()
+        known = skills_select.catalog_ids(catalog)
+        for sid, reason in skills_select.AUTHOR_MOUNT_DENYLIST.items():
+            self.assertTrue(reason and len(reason) > 20,
+                            f"denylist entry {sid!r} needs a real rationale")
+            self.assertIn(sid, known,
+                          f"denylist entry {sid!r} is not in the catalog "
+                          f"(stale entry — remove or fix)")
 
 
 class LedgerUnitTests(unittest.TestCase):

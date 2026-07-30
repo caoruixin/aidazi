@@ -135,13 +135,20 @@ def _charter_disabled_targets(charter: Optional[dict]) -> list[str]:
 
 def validate_requested_skills(
         requested: Any, catalog: dict, *,
-        charter: Optional[dict] = None) -> tuple[list[str], list[dict]]:
+        charter: Optional[dict] = None,
+        already_accepted: Sequence[str] = ()) -> tuple[list[str], list[dict]]:
     """Validate one plan verdict's ``requested_skills``.
 
     Returns ``(accepted, rejected)`` — ``rejected`` entries are
     ``{"id", "reason"}``. FAIL-CLOSED: anything not exactly a known,
     role-compatible catalog id inside the cap is rejected (and a non-list
-    request shape rejects everything)."""
+    request shape rejects everything).
+
+    The cap is CUMULATIVE ACROSS ROUNDS (Cluster-B verification P1): pass the
+    flow's existing ``state.skill_grant["accepted"]`` as ``already_accepted``
+    — prior grants count toward ``MAX_PLAN_REQUESTED_SKILLS``, so successive
+    rounds cannot ratchet past the cap 4-then-1-then-1. Re-requesting an
+    ALREADY-granted id is idempotent, never an overflow."""
     if requested is None:
         return [], []
     if not isinstance(requested, (list, tuple)):
@@ -149,9 +156,11 @@ def validate_requested_skills(
                      "reason": "requested_skills must be an array of skill ids"}]
     known = catalog_ids(catalog)
     disabled = _charter_disabled_targets(charter)
+    granted: set[str] = {str(s) for s in already_accepted}
     accepted: list[str] = []
     rejected: list[dict] = []
     seen: set[str] = set()
+    newly_accepted = 0
     for raw in requested:
         sid = str(raw).strip()
         if not sid or sid in seen:
@@ -173,13 +182,18 @@ def validate_requested_skills(
             rejected.append({"id": sid,
                              "reason": AUTHOR_MOUNT_DENYLIST[sid]})
             continue
-        if len(accepted) >= MAX_PLAN_REQUESTED_SKILLS:
+        if sid in granted:
+            accepted.append(sid)  # idempotent re-request of an existing grant
+            continue
+        if len(granted) + newly_accepted >= MAX_PLAN_REQUESTED_SKILLS:
             rejected.append({
                 "id": sid,
                 "reason": (f"over the requested-skills cap "
-                           f"({MAX_PLAN_REQUESTED_SKILLS})")})
+                           f"({MAX_PLAN_REQUESTED_SKILLS}) — cumulative "
+                           f"across rounds ({len(granted)} already granted)")})
             continue
         accepted.append(sid)
+        newly_accepted += 1
     return accepted, rejected
 
 

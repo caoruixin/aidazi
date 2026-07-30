@@ -307,7 +307,10 @@ class RoundLedger:
         ``min_round_exclusive`` (the armed-window baseline; rearm/re_scope
         reset it). Uses the identity-continuous per-record ``open_streak`` —
         an id-stability fold inherits it, so a renamed P0 cannot dodge the
-        trigger."""
+        trigger. Known conservative edge (verification P2-3): the streak
+        counts OPEN rounds regardless of severity history, so a finding open
+        as P1 that is upgraded to P0 can trip the trigger one round early —
+        an earlier human escalation, never a later one (accepted)."""
         rounds = self.rounds_for(phase)
         if not rounds:
             return []
@@ -357,9 +360,11 @@ class RoundLedger:
                 f"(expected {expected})")
         prev = {fid: FindingRecord(**{**f.__dict__})
                 for fid, f in self.current_findings(phase).items()}
-        # Re-attach heuristic keys for the id-stability fallback: the previous
-        # snapshot's evidence files are not persisted, so the fallback matches
-        # on severity + the CURRENT round's evidence file (see below).
+        # The id-stability fallback compares each UNSEEN finding's
+        # (severity, first-evidence-file, category) against the PREVIOUS
+        # snapshot's recorded key components — evidence_file/category are
+        # persisted on every FindingRecord exactly so the fallback survives a
+        # process restart between rounds (see the fold loop below).
         raised_ids: set[str] = set()
         consumed_old: set[str] = set()
         snapshot: dict[str, FindingRecord] = dict(prev)

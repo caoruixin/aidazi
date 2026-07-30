@@ -34,8 +34,8 @@ that disagrees with your own findings is a gate failure.
   renumber a surviving finding.
 - New issues get NEW ids; never recycle the id of a closed finding.
 - If id stability is broken anyway, the engine folds findings by a
-  (severity, first-evidence-file) heuristic and round arithmetic is
-  judged against the folded identity.
+  (severity, first-evidence-file, category) heuristic and round
+  arithmetic is judged against the folded identity.
 
 ## Round history
 Round 1 — no prior rounds.

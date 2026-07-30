@@ -314,11 +314,16 @@ def sign_plan(engine: Any, *, signer: str) -> tuple[str, str]:
     if not reviews:
         raise FlowHardFail(
             "--sign-plan refused: no plan-review round recorded")
-    if reviews[-1].derived_blocking_count != 0:
+    # RECOMPUTE the blocking count from the folded findings themselves —
+    # never trust the ledger file's stored derived_blocking_count field (a
+    # hand-edited ledger must not be able to sign past open P0s;
+    # verification P2-4).
+    open_blocking = led.derived_blocking_count(PHASE_PLAN_REVIEW)
+    if open_blocking != 0:
         raise FlowHardFail(
             f"--sign-plan refused: plan review has not PASSed — "
-            f"{reviews[-1].derived_blocking_count} blocking finding(s) open "
-            f"after review round {reviews[-1].round}")
+            f"{open_blocking} blocking finding(s) open after review round "
+            f"{reviews[-1].round}")
 
     inputs, problems = live_inputs(engine)
     if problems:
@@ -421,6 +426,9 @@ def freshness_check(engine: Any) -> None:
             f"Freshness recompute found:\n{reason_md}\n\n"
             f"Re-sign via `--sign-plan` after reviewing the drift, or abort."),
         options_md=("- re-sign: flow CLI `--sign-plan` (then `--resume`)\n"
+                    "  (for PLAN-edit drift: first restore the REVIEWED plan "
+                    "content — --sign-plan refuses to bless content that "
+                    "differs from the state-recorded reviewed sha)\n"
                     "- abort (decision file, rationale required)"),
         resume_state=interrupted,
         reason=f"plan signoff {status} before a post-signoff operation")
