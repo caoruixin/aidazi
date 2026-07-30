@@ -124,6 +124,37 @@ state for new adopters. It is not edited directly. In `single_milestone` mode it
 summarizes roadmap state plus active charter refs; in `campaign` mode it is
 generated from / validated against `campaign-plan.json`.
 
+## §3.3 Flow-mode routing (experimental)
+
+When the adopter's charter declares `orchestration_mode: flow`, the executable
+unit is a FLOW RUN driven by the flow engine CLI (`engine-kit/flow/cli.py`),
+not the Driver or the Campaign runner. Mode is not topology: the state index /
+intent record carry `orchestration_mode: "flow"` (+ `flow_id`) and leave
+`delivery_mode` null.
+
+Routing map (all commands via `python engine-kit/flow/cli.py`, run home
+`.orchestrator/flow/<flow_id>/`):
+
+| Human request | Safe next action |
+|---|---|
+| Start flow work on a requirement | `--charter <flow charter> --repo-dir <repo> --requirement <file>` (fresh dispatch; pauses at `mission_start`, rc10) |
+| Keep going / resume | `--resume --flow-id <id>` (rc10 means a checkpoint blocks; report it) |
+| Answer an open flow checkpoint | Author ONE `flow-checkpoint-decision` file, then `--decision <file> --flow-id <id>` — never edit run-home state directly |
+| Sign the plan (gate 1) | `--sign-plan --flow-id <id>` then `--resume` (the resume path re-verifies signoff freshness) |
+| Ship (gate 2) | `--sign-ship --flow-id <id>` (authors + ingests the five-binding ship decision from live state) |
+| Status of a flow | Read the state index + the flow's `state.json` `state`/`halt` fields; do not load transcripts unless asked |
+
+Boundary rules are unchanged and extend naturally: the Control Plane never
+spawns a flow role (only the flow engine spawns them — flow-governance §3
+spawn legitimacy), never authors a flow verdict or signoff, and never routes
+around the flow MANDATORY_CHECKPOINTS. The two human gates (`plan_signoff`,
+`flow_ship_signoff`) and every checkpoint decision belong to the human;
+the Control Plane may PREPARE a decision file the human reviews and signs,
+but the signing acts (`--sign-plan` / `--sign-ship`) are the human's.
+`process/flow-loop.md` and `governance/flow-governance.md` are on the
+forbidden default-load list — the Control Plane loads them only when a flow
+route actually requires the detail.
+
 ## §4 LLM classification with schema validation
 
 Routing v1 permits LLM classification. The LLM output is not trusted until it
