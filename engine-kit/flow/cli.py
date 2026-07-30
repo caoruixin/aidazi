@@ -38,6 +38,8 @@ try:
         EXIT_DONE, EXIT_ENDED, EXIT_ERROR, EXIT_INVALID, EXIT_PAUSED,
         FlowEngine)
     from .state import FlowHardFail  # noqa: E402
+    from . import plan_loop as flow_plan_loop  # noqa: E402
+    from . import signoff as flow_signoff  # noqa: E402
 except ImportError:  # pragma: no cover - script execution (no package context)
     if _THIS_DIR not in sys.path:
         sys.path.insert(0, _THIS_DIR)
@@ -45,6 +47,8 @@ except ImportError:  # pragma: no cover - script execution (no package context)
         EXIT_DONE, EXIT_ENDED, EXIT_ERROR, EXIT_INVALID, EXIT_PAUSED,
         FlowEngine)
     from state import FlowHardFail  # noqa: E402
+    import plan_loop as flow_plan_loop  # noqa: E402
+    import signoff as flow_signoff  # noqa: E402
 
 #: The four charter-routed flow roles (triage rides the deliver adapter).
 FLOW_ADAPTER_ROLES: tuple[str, ...] = ("plan", "plan_review", "deliver", "qa")
@@ -162,7 +166,14 @@ def build_parser() -> argparse.ArgumentParser:
                    help="override the run home (default: "
                         "<repo>/.orchestrator/flow/<flow_id>/)")
     p.add_argument("--sign-plan", action="store_true",
-                   help="(Cluster B) human plan signoff")
+                   help="human plan signoff: compute + stamp the "
+                        "flow-plan-signoff document for the flow at its "
+                        "plan_signoff gate, then exit (resume separately). "
+                        "Refused when the flow is not at plan signoff or the "
+                        "plan review has not PASSed")
+    p.add_argument("--signer", default=None,
+                   help="signer identity recorded on --sign-plan "
+                        "(default: $USER, else 'human')")
     p.add_argument("--sign-ship", action="store_true",
                    help="(Cluster D) human ship signoff")
     return p
@@ -173,10 +184,6 @@ def main(argv: Optional[list[str]] = None, *,
     args = build_parser().parse_args(argv)
     now = now or _default_now
 
-    if args.sign_plan:
-        print("flow: --sign-plan is the plan-signoff surface and lands in "
-              "Cluster B (plan 收敛+签署) — not available in this build.")
-        return EXIT_INVALID
     if args.sign_ship:
         print("flow: --sign-ship is the ship-signoff surface and lands in "
               "Cluster D (QA 循环/ship) — not available in this build.")
@@ -204,18 +211,23 @@ def main(argv: Optional[list[str]] = None, *,
         return EXIT_INVALID
 
     resuming = bool(args.resume or args.decision)
+    if args.sign_plan and (resuming or args.requirement):
+        print("flow: --sign-plan is a discrete signing act on an EXISTING "
+              "paused flow; it cannot combine with --resume/--decision/"
+              "--requirement (sign first, then --resume separately)")
+        return EXIT_INVALID
     if resuming and args.requirement:
         print("flow: --requirement is a FRESH-start input; it cannot combine "
               "with --resume/--decision (the snapshot in the run home is the "
               "authority)")
         return EXIT_INVALID
-    if not resuming and not args.requirement:
+    if not resuming and not args.sign_plan and not args.requirement:
         print("flow: a fresh start requires --requirement <file>")
         return EXIT_INVALID
-    if resuming and not (args.flow_id or args.run_dir):
-        print("flow: --resume/--decision needs --flow-id (or --run-dir) to "
-              "locate the existing run home (a derived default id would point "
-              "at a NEW empty run)")
+    if (resuming or args.sign_plan) and not (args.flow_id or args.run_dir):
+        print("flow: --resume/--decision/--sign-plan needs --flow-id (or "
+              "--run-dir) to locate the existing run home (a derived default "
+              "id would point at a NEW empty run)")
         return EXIT_INVALID
 
     flow_id = args.flow_id or default_flow_id(charter, now)
@@ -229,9 +241,24 @@ def main(argv: Optional[list[str]] = None, *,
             requirement_path=args.requirement,
             allow_real=args.allow_real,
         )
+        flow_plan_loop.wire(engine)  # Cluster B: plan loop + signoff surface
     except (FlowHardFail, ValueError, OSError) as exc:
         print(f"flow: cannot construct engine — {exc}")
         return EXIT_INVALID
+
+    if args.sign_plan:
+        signer = args.signer or os.environ.get("USER") or "human"
+        try:
+            digest, path = flow_signoff.sign_plan(engine, signer=signer)
+        except FlowHardFail as exc:
+            print(f"flow: --sign-plan REFUSED — {exc.reason}")
+            return EXIT_INVALID
+        print(f"flow: plan SIGNED by {signer!r}")
+        print(f"flow: signed_scope_hash {digest}")
+        print(f"flow: signoff written: {path}")
+        print("flow: next: --resume (the resume path re-verifies signoff "
+              "freshness, then unlocks deliver)")
+        return EXIT_DONE
 
     try:
         if args.decision:
