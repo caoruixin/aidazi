@@ -13,9 +13,12 @@
 #   2. plan_review_nonconvergence   — review round threshold (default 8) or same-P0 3 rounds alive
 #   3. plan_signoff                 — human signs the plan (--sign-plan) before any deliver
 #   4. scope_deviation              — scope_guard hit / self-reported out-of-envelope change
-#   5. forbidden_list_redline       — a Tier-0 surface touched (role output or engine detection)
-#   6. deliver_gate_hard_fail       — eval gate failed after the single retry
-#   7. qa_triage_deadlock           — QA contests a rejection for a second round
+#   5. forbidden_list_redline       — deliver/triage scope gate classifies a Tier-0
+#                                     (protected-baseline) hit; revert/abort ONLY
+#   6. deliver_gate_hard_fail       — eval gate failed after the single retry, or any
+#                                     flow spawn hard-faults (adapter/schema/fingerprint)
+#   7. qa_triage_deadlock           — QA re-raises a rejected finding (contested), or
+#                                     the QA loop dry-stops with open blocking findings
 #   8. qa_round_cap_exceeded        — open blocking findings past the QA round cap
 #   9. flow_ship_signoff            — human ships (--sign-ship; v1 has NO auto-ship)
 # Canonical trigger/action/resume definitions: process/flow-loop.md §4.3.
