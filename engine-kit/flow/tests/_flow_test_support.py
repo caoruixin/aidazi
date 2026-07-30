@@ -207,6 +207,126 @@ def committing_deliver(repo: str, files: dict, *,
     return _spawn
 
 
+# --------------------------------------------------------------------------- #
+# Cluster D canned-verdict builders (qa loop / triage / ship tests).
+# --------------------------------------------------------------------------- #
+def qa_charter(*, write_allowlist=("qa/**",), do_not_touch=("src/**",),
+               max_rounds: int = 3, **over: Any) -> dict:
+    """flow_charter + the QA-loop tooling surface (allowlist / declared
+    functional surface / round cap) Cluster D requires."""
+    charter = flow_charter(**over)
+    qa = charter["tooling"]["qa"]
+    qa["write_allowlist"] = list(write_allowlist)
+    qa["do_not_touch"] = list(do_not_touch)
+    qa["loop"] = {"max_rounds": max_rounds}
+    return charter
+
+
+def qa_finding(fid: str, severity: str = "P0", *,
+               evidence: tuple = ("src/app.py:1",), **over: Any) -> dict:
+    f = {"id": fid, "severity": severity, "evidence": list(evidence),
+         "repro": f"pytest -k {fid} -> FAILED (real tail)",
+         "rationale": f"rationale for {fid}"}
+    f.update(over)
+    return f
+
+
+def qa_verdict(round_n: int, findings: list, *,
+               decision: Optional[str] = None,
+               blocking: Optional[int] = None,
+               artifacts: Optional[list] = None,
+               false_positives: Optional[list] = None,
+               tests_added: Optional[list] = None,
+               env_failures: Optional[list] = None) -> dict:
+    """A schema-valid flow-qa-verdict; decision/blocking default to values
+    CONSISTENT with the findings (tests override to build the gate cases)."""
+    derived = sum(1 for f in findings if f.get("severity") in ("P0", "P1"))
+    v: dict = {
+        "schema": "flow-qa-verdict@1",
+        "round": round_n,
+        "decision": decision if decision is not None
+        else ("pass" if derived == 0 else "fail"),
+        "blocking_count": blocking if blocking is not None else derived,
+        "summary": f"qa round {round_n}",
+        "findings": list(findings),
+        "investigated_false_positives": list(false_positives or []),
+        "environmental_failures": list(env_failures or []),
+    }
+    if artifacts is not None:
+        v["artifacts"] = list(artifacts)
+    if tests_added is not None:
+        v["tests_added"] = list(tests_added)
+    return v
+
+
+def acting_qa(repo: str, verdict: Any, *, files: Optional[dict] = None,
+              git_ops: Optional[list] = None):
+    """A CALLABLE canned QA response: writes ``files`` (path → content,
+    UNCOMMITTED — QA never commits) and runs optional raw ``git_ops`` (the
+    violation / baseline-tamper scenarios) in ``repo`` at spawn time, then
+    returns ``verdict`` (a dict, or a callable for late binding)."""
+    def _spawn(role: str, prompt: str, schema: dict) -> dict:
+        for rel, content in (files or {}).items():
+            full = os.path.join(repo, rel)
+            os.makedirs(os.path.dirname(full) or repo, exist_ok=True)
+            with open(full, "w", encoding="utf-8") as fh:
+                fh.write(content)
+        for op in git_ops or []:
+            git(repo, *op)
+        return verdict(role, prompt, schema) if callable(verdict) else verdict
+    return _spawn
+
+
+def disposition(fid: str, disp: str = "accepted",
+                rationale: Optional[str] = None) -> dict:
+    d: dict = {"finding_id": fid, "disposition": disp}
+    if rationale is not None:
+        d["rationale"] = rationale
+    elif disp == "rejected":
+        d["rationale"] = f"rejected {fid}: by design (test rationale)"
+    return d
+
+
+def triage_verdict(round_n: int, dispositions: list,
+                   commit_ref: Optional[str],
+                   summary: str = "triaged") -> dict:
+    return {
+        "schema": "flow-triage-verdict@1",
+        "round": round_n,
+        "dispositions": list(dispositions),
+        "commit_ref": commit_ref,
+        "summary": summary,
+    }
+
+
+def committing_triage(repo: str, round_n: int, dispositions: list, *,
+                      files: Optional[dict] = None,
+                      msg: Optional[str] = None,
+                      leave_dirty: Optional[dict] = None):
+    """A CALLABLE canned triage response: commits ``files`` as the fix commit
+    and cites its REAL sha. With no accepted disposition pass files=None —
+    the verdict then carries commit_ref null and nothing changes."""
+    def _spawn(role: str, prompt: str, schema: dict) -> dict:
+        sha: Optional[str] = None
+        if files:
+            for rel, content in files.items():
+                full = os.path.join(repo, rel)
+                os.makedirs(os.path.dirname(full) or repo, exist_ok=True)
+                with open(full, "w", encoding="utf-8") as fh:
+                    fh.write(content)
+            git(repo, "add", "-A")
+            git(repo, "commit", "-q", "-m",
+                msg or f"fix(scope): close qa R{round_n} findings")
+            sha = git(repo, "rev-parse", "HEAD").strip()
+        for rel, content in (leave_dirty or {}).items():
+            full = os.path.join(repo, rel)
+            os.makedirs(os.path.dirname(full) or repo, exist_ok=True)
+            with open(full, "w", encoding="utf-8") as fh:
+                fh.write(content)
+        return triage_verdict(round_n, dispositions, sha)
+    return _spawn
+
+
 def write_requirement(root: str) -> str:
     path = os.path.join(root, "requirement.md")
     with open(path, "w", encoding="utf-8") as fh:

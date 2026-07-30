@@ -1,7 +1,10 @@
-"""Cluster A tests — flow.cli: the exit-code contract (0/1/2/10/11),
+"""Cluster A/D tests — flow.cli: the exit-code contract (0/1/2/10/11),
 fail-closed charter gating (non-flow / unknown / validator-rejected charters
 ⇒ INVALID=2), mock adapter wiring via build_flow_adapters, --decision routing,
-and the --sign-plan/--sign-ship owning-cluster refusals. In-process cli.main
+the --sign-plan refusals, the REAL --sign-ship surface (off-gate refusal +
+live-binding authoring + rc0), and the full offline milestone: fresh start →
+plan → sign → deliver → QA rounds → ship signoff rc10 → --sign-ship → done
+rc0 with a green audit chain (the engine-complete proof). In-process cli.main
 calls (no subprocess), template flow charter as the validator-clean fixture."""
 
 import contextlib
@@ -16,20 +19,35 @@ _TESTS_DIR = os.path.dirname(os.path.abspath(__file__))
 _FLOW_DIR = os.path.dirname(_TESTS_DIR)
 _ENGINE_KIT_DIR = os.path.dirname(_FLOW_DIR)
 _REPO_ROOT = os.path.dirname(_ENGINE_KIT_DIR)
-for _p in (_ENGINE_KIT_DIR, _TESTS_DIR):
+for _p in (_ENGINE_KIT_DIR, _TESTS_DIR,
+           os.path.join(_ENGINE_KIT_DIR, "audit")):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
+import audit_log  # noqa: E402
 import yaml  # noqa: E402
 from adapters import AdapterError, MockAdapter  # noqa: E402
 
 from flow import cli  # noqa: E402
+from flow import deliver as flow_deliver  # noqa: E402
+from flow import plan_loop  # noqa: E402
+from flow import qa_loop as flow_qa  # noqa: E402
+from flow import signoff  # noqa: E402
 from flow.cli import build_flow_adapters, default_flow_id  # noqa: E402
 from flow.engine import (  # noqa: E402
-    EXIT_ENDED, EXIT_ERROR, EXIT_INVALID, EXIT_PAUSED)
+    EXIT_DONE, EXIT_ENDED, EXIT_ERROR, EXIT_INVALID, EXIT_PAUSED, FlowEngine)
 from flow.state import STATE_PLAN_PENDING  # noqa: E402
 from _flow_test_support import (  # noqa: E402
+    FakeClock,
+    committing_deliver,
+    committing_triage,
+    disposition,
+    git,
     make_git_repo,
+    plan_verdict,
+    qa_finding,
+    qa_verdict,
+    review_verdict,
     write_decision,
     write_requirement,
 )
@@ -209,12 +227,41 @@ class InvalidInputTests(CliTestBase):
         self.assertIn("REFUSED", out)
         self.assertIn("plan_signoff", out)
 
-    def test_sign_ship_routes_to_cluster_d_error(self):
+    def test_sign_ship_without_flow_id_rejected(self):
         ch = self.charter_file()
         rc, out = _main(["--charter", ch, "--repo-dir", self.repo,
                          "--sign-ship"])
         self.assertEqual(rc, EXIT_INVALID)
-        self.assertIn("Cluster D", out)
+        self.assertIn("--flow-id", out)
+
+    def test_sign_ship_cannot_combine_with_resume_or_requirement(self):
+        ch = self.charter_file()
+        rc, out = _main(["--charter", ch, "--repo-dir", self.repo,
+                         "--sign-ship", "--flow-id", "cli-ss", "--resume"])
+        self.assertEqual(rc, EXIT_INVALID)
+        self.assertIn("discrete signing act", out)
+        rc, out = _main(["--charter", ch, "--repo-dir", self.repo,
+                         "--sign-ship", "--flow-id", "cli-ss",
+                         "--requirement", self.requirement])
+        self.assertEqual(rc, EXIT_INVALID)
+        self.assertIn("discrete signing act", out)
+
+    def test_sign_ship_refused_off_gate(self):
+        ch = self.charter_file()
+        _main(["--charter", ch, "--repo-dir", self.repo,
+               "--requirement", self.requirement, "--flow-id", "cli-og"])
+        rc, out = _main(["--charter", ch, "--repo-dir", self.repo,
+                         "--sign-ship", "--flow-id", "cli-og"])
+        self.assertEqual(rc, EXIT_INVALID)
+        self.assertIn("REFUSED", out)
+        self.assertIn("flow_ship_signoff", out)
+
+    def test_sign_plan_and_sign_ship_cannot_combine(self):
+        ch = self.charter_file()
+        rc, out = _main(["--charter", ch, "--repo-dir", self.repo,
+                         "--sign-plan", "--sign-ship", "--flow-id", "cli-2s"])
+        self.assertEqual(rc, EXIT_INVALID)
+        self.assertIn("one per invocation", out)
 
     def test_fresh_start_without_requirement_rejected(self):
         ch = self.charter_file()
@@ -302,6 +349,98 @@ class BuildFlowAdaptersTests(CliTestBase):
         charter["tooling"]["plan"]["timeout_seconds"] = "1800"
         with self.assertRaises(ValueError):
             build_flow_adapters(charter, allow_real=True)
+
+
+class OfflineMilestoneTests(CliTestBase):
+    """The engine-complete proof (PLAN §6 cluster D test list): the WHOLE
+    10-state machine offline — fresh start → mission_start → plan →
+    plan-review PASS → HUMAN plan sign → deliver (scope 闸 + eval 门) → QA
+    round 1 (P0) → triage accept+fix → QA round 2 clean → flow_ship_signoff
+    rc10 → CLI --sign-ship → done rc0, audit chain green. The run home sits
+    at the CLI DEFAULT location inside the repo (gitignored, the adopter
+    posture); the drive up to the ship gate is engine-level with canned
+    adapters, the ship signature goes through the REAL CLI."""
+
+    FLOW = "cli-ship-1"
+
+    def test_full_offline_milestone_to_ship_rc0(self):
+        # Adopter posture: the in-repo run home is git-invisible.
+        with open(os.path.join(self.repo, ".gitignore"), "w",
+                  encoding="utf-8") as fh:
+            fh.write(".orchestrator/\n")
+        git(self.repo, "add", ".gitignore")
+        git(self.repo, "commit", "-q", "-m", "chore: ignore the run home")
+
+        def mutate(c):
+            c["tooling"]["eval"]["cmd"] = 'cd "$EVAL_REPO_DIR" && true'
+            c["budget"]["max_wall_clock_minutes"] = 10 ** 6
+        ch_path = self.charter_file(mutate)
+        with open(ch_path, "r", encoding="utf-8") as fh:
+            charter = yaml.safe_load(fh)
+
+        canned = {
+            ("plan", 0): plan_verdict(1),
+            ("plan_review", 0): review_verdict(1, []),
+            ("deliver", 0): committing_deliver(
+                self.repo, {"feature.txt": "delivered\n"}),
+            ("qa", 0): qa_verdict(
+                1, [qa_finding("F1", "P0", evidence=("feature.txt:1",))]),
+            ("triage", 0): committing_triage(
+                self.repo, 1, [disposition("F1")],
+                files={"feature_fix.txt": "fixed\n"}),
+            ("qa", 1): qa_verdict(2, []),
+        }
+        adapters = {role: MockAdapter(dict(canned), harness="mock")
+                    for role in ("plan", "plan_review", "deliver", "qa")}
+        eng = FlowEngine(charter, self.repo, adapters=adapters,
+                         flow_id=self.FLOW, clock=FakeClock(),
+                         requirement_path=self.requirement)
+        plan_loop.wire(eng)
+        flow_deliver.wire(eng)
+        flow_qa.wire(eng)
+
+        # idle → mission_start (rc10) → proceed → plan ↔ review → plan
+        # signoff (rc10) → HUMAN sign → deliver → QA loop → ship gate (rc10).
+        self.assertEqual(eng.run(), EXIT_PAUSED)
+        self.assertEqual(eng.state.halt["checkpoint_id"], "mission_start")
+        dp = os.path.join(self.tmp, "d-proceed.json")
+        write_decision(dp, self.FLOW, eng.state.halt, "proceed")
+        eng.ingest_decision(dp)
+        self.assertEqual(eng.run(resume=True), EXIT_PAUSED)
+        self.assertEqual(eng.state.halt["checkpoint_id"], "plan_signoff")
+        signoff.sign_plan(eng, signer="human")
+        self.assertEqual(eng.run(resume=True), EXIT_PAUSED)
+        self.assertEqual(eng.state.halt["checkpoint_id"], "flow_ship_signoff")
+
+        # The HUMAN ships through the REAL CLI (same charter file, same run
+        # home): authored from live state, five bindings, ingested → rc0.
+        rc, out = _main(["--charter", ch_path, "--repo-dir", self.repo,
+                         "--flow-id", self.FLOW, "--sign-ship",
+                         "--signer", "human"])
+        self.assertEqual(rc, EXIT_DONE)
+        self.assertIn("ship decision authored by 'human'", out)
+        self.assertIn("DONE — shipped.", out)
+
+        st = self.state_json(self.FLOW)
+        self.assertEqual(st["state"], "done")
+        self.assertEqual(st["qa_round"], 2)
+        self.assertEqual(st["decision_journal"][-1]["decision"]["action"]
+                         ["kind"], "ship")
+        self.assertEqual(st["decision_journal"][-1]["phase"], "consumed")
+
+        # RESULTS.md sidecar + audit chain green end-to-end.
+        results = os.path.join(self.repo, "docs", "plans", self.FLOW,
+                               "RESULTS.md")
+        self.assertTrue(os.path.isfile(results))
+        ledger = os.path.join(self.run_dir(self.FLOW), "audit",
+                              f"flow-{self.FLOW}.jsonl")
+        self.assertTrue(audit_log.verify_chain(ledger).ok)
+        types = [e["type"] for e in audit_log.read_events(ledger)]
+        for expected in ("flow_start", "plan_signed", "plan_audit_commit",
+                         "deliver_complete", "qa_round", "triage_round",
+                         "flow_ship_signoff_gate", "decision_validated",
+                         "flow_shipped", "decision_consumed"):
+            self.assertIn(expected, types)
 
 
 if __name__ == "__main__":

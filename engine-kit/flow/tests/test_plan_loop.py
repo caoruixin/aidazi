@@ -701,14 +701,18 @@ class MilestoneProofTests(PlanLoopTestBase):
 
         # 4. --resume: freshness gate passes → REAL deliver step (Cluster C:
         #    PLAN audit commit → deliver spawn → scope 闸 → eval 门 → QA
-        #    round-1 baseline) → qa_pending stub boundary (Cluster D) — the
-        #    state advance IS persisted before the stub.
+        #    round-1 baseline) → the REAL qa_pending handler (Cluster D)
+        #    dispatches the QA spawn, which has NO canned verdict here —
+        #    fail-closed into the recorded deliver_gate_hard_fail pause
+        #    (rc10), with the deliver advance PERSISTED behind it (the full
+        #    QA→ship milestone is test_flow_cli.OfflineMilestoneTests).
         rc, out = run_cli(base + ["--resume"])
-        self.assertEqual(rc, 1)
-        self.assertIn("HARD FAIL", out)
-        self.assertIn("Cluster D", out)
+        self.assertEqual(rc, EXIT_PAUSED)
+        self.assertIn("deliver_gate_hard_fail", out)
         st = read_state_json(self.run_dir)
-        self.assertEqual(st["state"], "qa_pending")
+        self.assertEqual(st["state"], "halted")
+        self.assertEqual(st["halt"]["halt_resume_state"], "qa_pending")
+        self.assertEqual(st["in_flight_op"]["role"], "qa")
         self.assertEqual(st["signoff_ref"], "signoff.json")
         # The engine PLAN audit commit precedes the deliver commit.
         import subprocess as _sp
