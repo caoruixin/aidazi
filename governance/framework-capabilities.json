@@ -26,6 +26,12 @@
       "version": "1.0",
       "code_anchor": "engine-kit/adapters/codex.py:CodexStreamProbe",
       "summary": "Codex adapter stream-liveness probe wired into run_with_monitor so a legitimately-busy codex Acceptance/Review spawn is not false-killed by the macOS watchdog."
+    },
+    {
+      "id": "orchestration_flow_mode",
+      "version": "1.0",
+      "code_anchor": "engine-kit/flow/engine.py:FlowEngine",
+      "summary": "Experimental charter-opt-in flow orchestration engine (orchestration_mode: flow): the 4-agent chain plan -> plan-review -> human plan signoff -> deliver -> qa/triage loop -> human ship signoff, driven by an independent deterministic state machine with crash-safe resume (workspace fingerprints, three-phase decision journal + effect journal) and a flow-scoped hash-chained audit ledger."
     }
   ]
 }
