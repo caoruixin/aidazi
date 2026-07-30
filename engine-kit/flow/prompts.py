@@ -450,7 +450,8 @@ def _qa_output_contract_block() -> str:
         '      "rationale": "<issue — why it matters — fix direction>"\n'
         "    }\n"
         "  ],\n"
-        '  "artifacts": ["<report-dir path of evidence you wrote>", ...],\n'
+        '  "artifacts": ["<evidence path RELATIVE to the report dir, e.g. '
+        'notes.md — never absolute>", ...],\n'
         '  "investigated_false_positives": [\n'
         '    {"claim": "<what you suspected>",\n'
         '     "why_not_a_finding": "<what ruled it out>"}\n'
@@ -525,6 +526,8 @@ def project_qa_prompt(*, flow_id: str, mission: dict, plan_doc: dict,
         + (("These surfaces are FORBIDDEN (charter do_not_touch — functional "
             "code):\n" + dnt_rows + "\n") if dnt_rows else "")
         + f"Report dir (engine-injected, always writable): `{report_dir}`\n"
+        "  List `artifacts` RELATIVE to this dir (e.g. `notes.md`), never "
+        "as absolute paths.\n"
         "- NEVER modify functional code — report defects, do not fix them.\n"
         "- NEVER commit — the engine treats any commit ahead of the round\n"
         "  baseline as a violation; leave your writes uncommitted.\n"
@@ -743,6 +746,9 @@ def project_ship_summary(*, flow_id: str, mission: dict, plan_doc: dict,
     lines += [
         "",
         "## Round arithmetic (engine round-ledger — authoritative)",
+        "",
+        "报出 counts BLOCKING (P0+P1) findings raised that round — P2s "
+        "appear in the ledger but are never counted here.",
         "",
         "| 轮次 | 范围 | 报出 | 处置 | 剩余 |",
         "|---|---|---|---|---|",

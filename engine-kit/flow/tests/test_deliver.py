@@ -728,6 +728,52 @@ class EvalGateTests(DeliverTestBase):
             self.assertEqual(fh.read().strip(),
                              os.path.realpath(evidence))
 
+    def test_eval_pycache_byproducts_cleaned_never_blamed_on_deliver(self):
+        # E2E P0-1 offline repro: the ENGINE's own eval gate imports python
+        # from the repo → __pycache__ appears → the old post-eval dirty
+        # check blamed the deliverer with "UNCOMMITTED tree". Now the
+        # engine snapshots before eval, auto-cleans NEW untracked
+        # byproducts (audited), and the flow proceeds.
+        # (the empty env prefix re-ENABLES bytecode writing even when the
+        # outer test environment sets PYTHONDONTWRITEBYTECODE)
+        cmd = ('cd "$EVAL_REPO_DIR" && '
+               'PYTHONDONTWRITEBYTECODE= python3 -c "import helper"')
+        eng = self.signed_engine(
+            {("deliver", 0): self.deliver_ok(
+                {"helper.py": "VALUE = 1\n"})},
+            charter=self.eval_charter(cmd))
+        self.drive_to_qa_stub(eng)
+        self.assertEqual(eng.state.state, STATE_QA_PENDING)
+        # The byproduct is GONE from the repo (dirty check untouched).
+        self.assertFalse(os.path.isdir(
+            os.path.join(self.repo, "__pycache__")))
+        self.assertEqual(git(self.repo, "status", "--porcelain"), "")
+        cleaned = self.audit_events("eval_byproducts_cleaned")
+        self.assertEqual(len(cleaned), 1)
+        self.assertTrue(any("__pycache__" in p
+                            for p in cleaned[0]["payload"]["paths"]))
+        self.assertIn("PYTHONDONTWRITEBYTECODE",
+                      cleaned[0]["payload"]["remediation"])
+
+    def test_eval_tracked_modification_hard_fails_with_honest_attribution(self):
+        # E2E P0-1(b): a tracked path the eval command touched is not
+        # losslessly cleanable — hard fail attributing the EVAL, never the
+        # deliverer (and never the "UNCOMMITTED tree" commit-discipline
+        # message).
+        cmd = 'cd "$EVAL_REPO_DIR" && echo contaminated >> feature.txt'
+        eng = self.signed_engine(
+            {("deliver", 0): self.deliver_ok({"feature.txt": "v1\n"})},
+            charter=self.eval_charter(cmd))
+        rc = eng.run(resume=True)
+        self.assertEqual(rc, EXIT_PAUSED)
+        halt = eng.state.halt
+        self.assertEqual(halt["checkpoint_id"],
+                         CHECKPOINT_DELIVER_GATE_HARD_FAIL)
+        self.assertIn("EVAL BYPRODUCTS", halt["reason"])
+        self.assertIn("feature.txt", halt["reason"])
+        self.assertIn("PYTHONDONTWRITEBYTECODE", halt["reason"])
+        self.assertNotIn("UNCOMMITTED tree", halt["reason"])
+
     def test_missing_eval_cmd_fails_closed(self):
         charter = flow_charter()
         del charter["tooling"]["eval"]
@@ -763,6 +809,68 @@ class EvalGateTests(DeliverTestBase):
         self.assertIn("the batch API is unreachable", halt["reason"])
         # A blocked verdict never runs the eval gate.
         self.assertEqual(self.audit_events("flow_eval_run"), [])
+
+
+class WriterToolGrantTests(DeliverTestBase):
+    """E2E P0-3: a claude_code-backed WRITER role with an EMPTY tool grant
+    is structurally doomed (headless Bash auto-denied; workspace_write
+    covers only edits) — the engine REFUSES the spawn fail-closed BEFORE
+    the billable session (judgment recorded: refuse, not warn)."""
+
+    def test_claude_code_writer_with_empty_tool_grant_refused_pre_spawn(self):
+        eng = self.signed_engine({("deliver", 0): self.deliver_ok()})
+        eng.adapters["deliver"] = MockAdapter(
+            {("deliver", 0): self.deliver_ok()}, harness="claude_code")
+        rc = eng.run(resume=True)
+        self.assertEqual(rc, EXIT_PAUSED)
+        halt = eng.state.halt
+        self.assertEqual(halt["checkpoint_id"],
+                         CHECKPOINT_DELIVER_GATE_HARD_FAIL)
+        self.assertIn("grants NO tools", halt["reason"])
+        self.assertIn("Bash", halt["reason"])
+        self.assertIn("REFUSED before the billable spawn", halt["reason"])
+        # Refused BEFORE the spawn: no adapter call, no in-flight op.
+        self.assertEqual(eng.adapters["deliver"].history, [])
+        self.assertIsNone(eng.state.in_flight_op)
+        # P2: the shared hard-fault checkpoint body names the faulted stage.
+        cp = os.path.join(self.run_dir, halt["checkpoint_path"])
+        with open(cp, encoding="utf-8") as fh:
+            self.assertIn("**Faulted stage**: `deliver_pending`", fh.read())
+
+    def test_claude_code_writer_with_tool_grant_proceeds(self):
+        charter = flow_charter()
+        charter["tooling"]["deliver"]["tools"] = [
+            "Bash", "Read", "Edit", "Write", "Glob", "Grep"]
+        eng = self.signed_engine({("deliver", 0): self.deliver_ok()},
+                                 charter=charter)
+        eng.adapters["deliver"] = MockAdapter(
+            {("deliver", 0): self.deliver_ok()}, harness="claude_code")
+        self.drive_to_qa_stub(eng)
+        self.assertEqual(eng.state.state, STATE_QA_PENDING)
+        self.assertEqual(
+            eng.adapters["deliver"].history[0]["tools"],
+            ["Bash", "Read", "Edit", "Write", "Glob", "Grep"])
+
+    def test_mock_harness_writer_without_tools_is_untouched(self):
+        # The refusal keys on the ADAPTER harness — offline mock flows
+        # (and non-claude_code harnesses) are unaffected.
+        eng = self.signed_engine({("deliver", 0): self.deliver_ok()})
+        self.drive_to_qa_stub(eng)
+        self.assertEqual(eng.state.state, STATE_QA_PENDING)
+
+    def test_shipped_charters_grant_writer_tools(self):
+        # The shipped template + canary charters carry the grant (validated
+        # elsewhere; pinned here so they can never regress to empty).
+        import yaml
+        for rel in (os.path.join("templates", "flow",
+                                 "mission-charter.flow.yaml"),
+                    os.path.join("examples", "flow-canary",
+                                 "charter.canary.yaml")):
+            with open(os.path.join(_REPO_ROOT, rel), encoding="utf-8") as fh:
+                charter = yaml.safe_load(fh)
+            tools = charter["tooling"]["deliver"].get("tools")
+            self.assertTrue(tools, f"{rel}: empty deliver tool grant")
+            self.assertIn("Bash", tools, rel)
 
 
 class FreshnessAtDeliverEntryTests(DeliverTestBase):

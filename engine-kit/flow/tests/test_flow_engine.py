@@ -7,6 +7,7 @@ boundary (AdapterError + schema-invalid ⇒ gate_hard_fail, monotone seq across
 crash), injected-clock budget halt, and audit-chain verification. Hermetic:
 MockAdapter only, temp git repos, injected clock."""
 
+import hashlib
 import json
 import os
 import sys
@@ -33,6 +34,7 @@ from flow.engine import (  # noqa: E402
     EXIT_ENDED,
     EXIT_PAUSED,
     FlowEngine,
+    compute_decision_digest,
 )
 from flow.state import (  # noqa: E402
     EFFECT_DONE,
@@ -139,6 +141,40 @@ class FreshStartTests(EngineTestBase):
         # spawn adapters were never touched
         for a in eng.adapters.values():
             self.assertEqual(a.history, [])
+
+    def test_checkpoint_md_carries_digest_and_decision_authoring_aid(self):
+        # E2E P1-6: the runbooks say "copy the digest from the checkpoint
+        # md" — the md must actually carry the instance digest, a fill-in
+        # decision skeleton, and the decision_digest recipe.
+        eng = self.start_paused()
+        halt = eng.state.halt
+        cp = os.path.join(self.run_dir, halt["checkpoint_path"])
+        with open(cp, "rb") as fh:
+            raw = fh.read()
+        body = raw.decode("utf-8")
+        self.assertIn("# Decision authoring", body)
+        self.assertIn(halt["checkpoint_digest"], body)
+        self.assertIn('"schema": "flow-checkpoint-decision@1"', body)
+        self.assertIn(f'"flow_id": "{FLOW_ID}"', body)
+        self.assertIn('"checkpoint_id": "mission_start"', body)
+        self.assertIn("decision_digest recipe", body)
+        # The INSTANCE digest covers exactly the content ABOVE the appended
+        # authoring section (the binding semantics stay unchanged).
+        marker = raw.index(b"\n# Decision authoring")
+        self.assertEqual(hashlib.sha256(raw[:marker]).hexdigest(),
+                         halt["checkpoint_digest"])
+        # NON-VACUITY: the documented recipe (json.dumps sorted keys, compact
+        # separators, decision_digest popped) reproduces the engine's own
+        # compute_decision_digest on a real decision file.
+        dp = os.path.join(self.tmp, "d-recipe.json")
+        decision = write_decision(dp, FLOW_ID, halt, "proceed")
+        with open(dp, encoding="utf-8") as fh:
+            d = json.load(fh)
+        d.pop("decision_digest", None)
+        recipe_digest = hashlib.sha256(json.dumps(
+            d, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+        self.assertEqual(recipe_digest, decision["decision_digest"])
+        self.assertEqual(recipe_digest, compute_decision_digest(decision))
 
     def test_fresh_start_refuses_existing_state(self):
         self.start_paused()

@@ -19,6 +19,7 @@ You may write ONLY inside this allowlist (plus the report dir below):
 These surfaces are FORBIDDEN (charter do_not_touch — functional code):
 - `src/**`
 Report dir (engine-injected, always writable): `/runs/flow-g-1/rounds/qa/round-02`
+  List `artifacts` RELATIVE to this dir (e.g. `notes.md`), never as absolute paths.
 - NEVER modify functional code — report defects, do not fix them.
 - NEVER commit — the engine treats any commit ahead of the round
   baseline as a violation; leave your writes uncommitted.
@@ -107,7 +108,7 @@ Return EXACTLY ONE JSON object, nothing else:
       "rationale": "<issue — why it matters — fix direction>"
     }
   ],
-  "artifacts": ["<report-dir path of evidence you wrote>", ...],
+  "artifacts": ["<evidence path RELATIVE to the report dir, e.g. notes.md — never absolute>", ...],
   "investigated_false_positives": [
     {"claim": "<what you suspected>",
      "why_not_a_finding": "<what ruled it out>"}

@@ -290,6 +290,43 @@ class HappyLoopTests(QALoopTestBase):
         self.assert_paused_at(eng, CHECKPOINT_DELIVER_GATE_HARD_FAIL)
         self.assertIn("does not exist", eng.state.halt["reason"])
 
+    def test_absolute_report_dir_artifact_paths_are_relativized(self):
+        # E2E P0-4: 2/2 real QA sessions echoed the ENGINE-INJECTED absolute
+        # report dir back in artifacts[] — a fail-closed refusal quarantined
+        # perfect PASS verdicts and made ship unreachable. Relativizing a
+        # path the engine itself handed out is safe and lossless.
+        report_dir = os.path.join(self.run_dir, "rounds", "qa", "round-01")
+
+        def qa_with_abs_artifacts(role, prompt, schema):
+            os.makedirs(report_dir, exist_ok=True)
+            with open(os.path.join(report_dir, "session-log.md"), "w") as fh:
+                fh.write("executed repro transcript\n")
+            return qa_verdict(1, [], artifacts=[
+                os.path.join(report_dir, "session-log.md"),  # abs file
+                report_dir,                                  # the dir itself
+                os.path.join(self.repo, "feature.txt"),      # abs repo path
+            ])
+        eng = self.start_flow({("qa", 0): qa_with_abs_artifacts})
+        rc = eng.run(resume=True)
+        self.assertEqual(rc, EXIT_PAUSED)
+        self.assert_paused_at(eng, CHECKPOINT_FLOW_SHIP_SIGNOFF)
+        with open(os.path.join(self.run_dir, "rounds", "qa", "round-01",
+                               "manifest.json"), encoding="utf-8") as fh:
+            manifest = json.load(fh)
+        names = {f["name"] for f in manifest["files"]}
+        self.assertIn("session-log.md", names)   # relativized to report dir
+        self.assertIn("feature.txt", names)      # relativized to the repo
+        self.assertFalse(any(os.path.isabs(n) for n in names))
+
+    def test_foreign_absolute_artifact_path_still_refused(self):
+        eng = self.start_flow({
+            ("qa", 0): qa_verdict(1, [], artifacts=["/etc/hosts"]),
+        })
+        rc = eng.run(resume=True)
+        self.assertEqual(rc, EXIT_PAUSED)
+        self.assert_paused_at(eng, CHECKPOINT_DELIVER_GATE_HARD_FAIL)
+        self.assertIn("absolute path", eng.state.halt["reason"])
+
     def test_declared_artifact_is_hashed_into_the_manifest(self):
         eng = self.start_flow({
             ("qa", 0): acting_qa(

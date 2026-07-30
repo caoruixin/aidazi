@@ -667,6 +667,25 @@ class FlowEngine:
             raise self._gate_hard_fail(
                 f"no adapter wired for role {role!r}", self.state.state)
         charter_key = CHARTER_KEY_BY_ROLE[role]
+        routing = self._role_routing(charter_key)
+        # E2E P0-3, fail-closed BEFORE the billable spawn: a claude_code
+        # headless session auto-denies Bash unless the tool is explicitly
+        # granted, and workspace_write only covers file edits — a WRITER role
+        # (deliver/qa/triage) with an EMPTY tool grant structurally cannot
+        # run its gates or commit; the real spawn can only end blocked.
+        # Judgment recorded: REFUSE (not warn) — the refusal costs nothing,
+        # the doomed spawn costs a real session.
+        if (role in MUTATING_ROLES and adapter.harness == "claude_code"
+                and not routing["tools"]):
+            raise self._gate_hard_fail(
+                f"charter tooling.{charter_key} grants NO tools for the "
+                f"claude_code-backed writer role {role!r} — a headless "
+                f"claude_code session auto-denies Bash without an explicit "
+                f"grant (sandbox workspace_write covers only file edits), so "
+                f"the writer cannot run gates or commit. Add e.g. "
+                f"tooling.{charter_key}.tools: [Bash, Read, Edit, Write, "
+                f"Glob, Grep] to the charter (REFUSED before the billable "
+                f"spawn; fail-closed)", self.state.state)
         charter_for_role = self.charter
         if self._spawn_charter_provider is not None:
             charter_for_role = (self._spawn_charter_provider(charter_key)
@@ -707,7 +726,6 @@ class FlowEngine:
         self._save_state()
         prompt_ref = self._write_transcript(
             self.state.spawn_count, role, "prompt", prompt)
-        routing = self._role_routing(charter_key)
         try:
             verdict = adapter.spawn(
                 role, prompt, routing["tools"],
@@ -861,6 +879,13 @@ class FlowEngine:
         path = self._write_checkpoint(checkpoint_id, context_md, options_md)
         with open(path, "rb") as fh:
             digest = hashlib.sha256(fh.read()).hexdigest()
+        # E2E P1-6: append the DECISION-AUTHORING aid the runbooks promise —
+        # the instance digest, a ready-to-fill decision-file skeleton, and
+        # the decision_digest recipe. Appended AFTER hashing: the instance
+        # digest (the binding authority, recorded in state.halt) covers the
+        # content ABOVE the marker; nothing ever re-hashes the file.
+        with open(path, "a", encoding="utf-8") as fh:
+            fh.write(self._decision_authoring_md(checkpoint_id, digest))
         self.state.halt = {
             "checkpoint_id": checkpoint_id,
             "checkpoint_digest": digest,
@@ -872,6 +897,43 @@ class FlowEngine:
         self._save_state()
         return path, digest
 
+    def _decision_authoring_md(self, checkpoint_id: str, digest: str) -> str:
+        """The engine-appended decision-authoring section of a checkpoint md
+        (E2E P1-6): instance digest + a fill-in decision skeleton + the exact
+        decision_digest recipe (matches ``compute_decision_digest`` /
+        ``audit.canonical_json``: sorted keys, compact separators)."""
+        skeleton = json.dumps({
+            "schema": "flow-checkpoint-decision@1",
+            "flow_id": self.flow_id,
+            "checkpoint_id": checkpoint_id,
+            "checkpoint_digest": digest,
+            "action": {"kind": "<kind — see Options above; some kinds need "
+                               "more fields, see the decision schema>"},
+            "signer": "<your name>",
+            "signed_at": "<ISO-8601, e.g. 2026-01-01T00:00:00Z>",
+            "decision_digest": "<run the recipe below>",
+        }, indent=2, ensure_ascii=False)
+        recipe = (
+            "python3 -c \"import json,hashlib,sys; "
+            "d=json.load(open(sys.argv[1])); "
+            "d.pop('decision_digest',None); "
+            "print(hashlib.sha256(json.dumps(d,sort_keys=True,"
+            "separators=(',',':')).encode()).hexdigest())\" decision.json")
+        return (
+            "\n# Decision authoring (engine-appended AFTER digest "
+            "computation — the\n"
+            "# instance digest below covers the content ABOVE this "
+            "section)\n\n"
+            f"checkpoint instance digest: `{digest}`\n\n"
+            "Decision-file skeleton (fill `action`, then stamp "
+            "`decision_digest`):\n\n"
+            "```json\n" + skeleton + "\n```\n\n"
+            "decision_digest recipe — sha256 over the canonical JSON "
+            "(sorted keys,\ncompact separators) of the decision WITHOUT its "
+            "decision_digest field:\n\n"
+            "```bash\n" + recipe + "\n```\n\n"
+            "Then ingest: flow CLI `--decision decision.json`.\n")
+
     def _gate_hard_fail(self, reason: str, state: str) -> FlowHardFail:
         """Deterministic-gate failure → the deliver_gate_hard_fail checkpoint
         (flow-loop.md §4.3 #6: retry / re_scope / abort are the human actions)
@@ -879,7 +941,14 @@ class FlowEngine:
         halt_resume_state = the state that failed, so a human `retry` decision
         re-enters exactly there."""
         assert self.state is not None
-        context_md = f"Deterministic gate failed in state `{state}`:\n\n> {reason}"
+        # E2E P2: this checkpoint id is the SHARED spawn/eval hard-fault gate
+        # for every flow role — name the actually-faulted stage prominently
+        # so a qa/triage/plan fault is never misread as a deliver fault.
+        context_md = (
+            f"**Faulted stage**: `{state}` (this checkpoint id is the shared "
+            f"spawn/eval hard-fault gate — the stage named here is what "
+            f"actually faulted; `retry` re-enters it).\n\n"
+            f"Deterministic gate failed in state `{state}`:\n\n> {reason}")
         if self._hard_fail_context_provider is not None:
             try:
                 extra = str(self._hard_fail_context_provider(state) or "")

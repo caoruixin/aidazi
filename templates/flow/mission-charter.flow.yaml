@@ -63,6 +63,11 @@ tooling:
     model: claude-opus-4-8
     sandbox: workspace_write
     timeout_seconds: 3600       # a real full-plan implementation session runs long
+    # REQUIRED for claude_code writers: a headless session auto-denies Bash
+    # without an explicit grant (workspace_write covers only file edits) —
+    # with no tools the deliverer cannot run gates or commit, and the engine
+    # REFUSES the spawn fail-closed before spending a session.
+    tools: [Bash, Read, Edit, Write, Glob, Grep]
   # Checker roles: Codex / OpenAI — DIFFERENT harness AND model than the author
   # they judge (validator ERROR otherwise; unprovable independence is also an ERROR).
   plan_review:

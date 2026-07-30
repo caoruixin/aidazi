@@ -668,13 +668,31 @@ class QALoop:
                     if rel == "manifest.json":
                         continue
                     entries[rel] = e2e_stage.sha256_file(full)
+        report_dir_norm = os.path.normpath(os.path.abspath(report_dir))
+        repo_norm = os.path.normpath(os.path.abspath(eng.repo_dir))
         for raw in verdict.get("artifacts") or []:
             rel = str(raw)
             if os.path.isabs(rel):
-                raise eng._gate_hard_fail(
-                    f"qa verdict artifact {rel!r} is an absolute path — "
-                    f"artifacts must be repo- or report-dir-relative "
-                    f"(fail-closed)", eng.state.state)
+                # E2E P0-4: real QA sessions echo the ENGINE-INJECTED
+                # absolute report dir back in artifacts[] — relativizing a
+                # path the engine itself handed out is safe and lossless
+                # (report-dir prefix first, repo prefix second). Any OTHER
+                # absolute path stays a fail-closed refusal.
+                norm = os.path.normpath(rel)
+                if norm == report_dir_norm:
+                    continue  # the report dir itself — the walk covered it
+                if norm.startswith(report_dir_norm + os.sep):
+                    rel = os.path.relpath(norm, report_dir_norm).replace(
+                        os.sep, "/")
+                elif norm.startswith(repo_norm + os.sep):
+                    rel = os.path.relpath(norm, repo_norm).replace(
+                        os.sep, "/")
+                else:
+                    raise eng._gate_hard_fail(
+                        f"qa verdict artifact {rel!r} is an absolute path "
+                        f"outside the report dir and the repo — artifacts "
+                        f"must be report-dir- or repo-relative "
+                        f"(fail-closed)", eng.state.state)
             if rel in entries:
                 continue
             for cand in (os.path.join(report_dir, rel),

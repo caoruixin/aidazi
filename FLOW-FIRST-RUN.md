@@ -45,10 +45,19 @@ You MUST get right (the validator refuses otherwise):
 - `plan`/`plan_review` sandbox: `read_only` (pinned).
 - `tooling.qa.write_allowlist` (non-empty, no `**`) + `tooling.qa.do_not_touch`
   (your functional-code surface; must not intersect the allowlist).
+- `tooling.deliver.tools` — a claude_code-backed WRITER role needs an
+  explicit tool grant (`[Bash, Read, Edit, Write, Glob, Grep]` in the
+  template): headless claude_code auto-denies Bash without one, so the
+  deliverer could not run gates or commit — the engine REFUSES an empty
+  grant fail-closed before spending a session.
 - `tooling.eval.cmd` — the deterministic gate the ENGINE runs after deliver
   and after every triage fix. CWD is the artifacts dir, so repo-anchored
   commands start with `cd "$EVAL_REPO_DIR"`. It must NOT read the QA
-  allowlist directories (flow-governance §8).
+  allowlist directories (flow-governance §8), and it should not write
+  byproducts into the repo — for python, prefix `PYTHONDONTWRITEBYTECODE=1`
+  or gitignore `__pycache__/` in the target repo (the engine auto-cleans
+  NEW untracked eval byproducts with an audit event, and hard-fails with
+  honest attribution if the eval command modifies tracked content).
 
 Validate:
 
@@ -102,8 +111,13 @@ touch nothing until it pauses:
   ```
 
   Signing freezes the plan (sha-bound digest); the resume path re-verifies
-  freshness and unlocks deliver. Post-sign, ANY drift (plan bytes, charter,
-  requirement snapshot, skill grants) fails closed back to this gate.
+  freshness and unlocks deliver. Post-sign drift fails closed — but the
+  recovery differs by input: PLAN bytes / requirement snapshot / skill-grant
+  drift pauses back at THIS gate for a re-sign; a post-sign CHARTER edit is
+  TERMINAL in v1 — resume refuses any charter content change outright (no
+  re-signable route; restart as a fresh flow). A signed charter-amendment
+  channel (delta-chain style) is an explicit v2 follow-up
+  (`process/flow-loop.md` §4.2 honest behaviors).
 - `plan_review_nonconvergence` (rc10) — threshold (default 8) / a P0
   surviving 3 rounds / dry-stop. Decision actions: `rearm` (more rounds),
   `re_scope` (your written guidance is projected into the next plan spawn),

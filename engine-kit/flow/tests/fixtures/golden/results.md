@@ -14,6 +14,8 @@
 
 ## Round arithmetic (engine round-ledger — authoritative)
 
+报出 counts BLOCKING (P0+P1) findings raised that round — P2s appear in the ledger but are never counted here.
+
 | 轮次 | 范围 | 报出 | 处置 | 剩余 |
 |---|---|---|---|---|
 | R1 | qa | 2 | fixed 1 / rejected 1 / resolved 0 | 0 |

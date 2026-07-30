@@ -69,7 +69,8 @@ Projection shape, in order:
 Pinned literal blocks (drift-guarded):
 
 - `"schema": "flow-qa-verdict@1"` — findings (`id`, `severity`, `evidence`,
-  MANDATORY executed `repro`, `rationale`), `artifacts` (report-dir paths),
+  MANDATORY executed `repro`, `rationale`), `artifacts` (paths RELATIVE to
+  the report dir — never absolute),
   `investigated_false_positives` (MANDATORY, empty list allowed),
   `tests_added`, `environmental_failures`.
 - "`decision` MUST be `pass` iff your findings contain ZERO P0/P1 — the

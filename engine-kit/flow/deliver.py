@@ -74,6 +74,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import shutil
 import subprocess
 import sys
 from typing import Any, Optional
@@ -772,6 +773,11 @@ class DeliverStep:
         env = dict(os.environ)
         env["EVAL_RUN_DIR"] = eval_run_dir
         env["EVAL_REPO_DIR"] = eng.repo_dir
+        # E2E P0-1: snapshot the workspace delta BEFORE the eval command runs
+        # — anything NEW it leaves in the repo is an ENGINE-side eval
+        # byproduct (e.g. python __pycache__), never deliverer/triage work;
+        # attributing it to the agent wedged every real python run.
+        paths_before = {p for _s, p in self._status_paths()}
         timed_out = False
         try:
             proc = subprocess.run(
@@ -814,7 +820,66 @@ class DeliverStep:
             "tail_sha256": hashlib.sha256(tail.encode("utf-8")).hexdigest(),
             "ok": ok,
         })
+        self._reconcile_eval_byproducts(label, paths_before)
         return ok, tail
+
+    def _reconcile_eval_byproducts(self, label: str,
+                                   paths_before: set) -> None:
+        """E2E P0-1: diff the workspace after the eval command against the
+        pre-eval snapshot. NEW untracked paths are eval byproducts — AUTO-
+        CLEANED (audited; losslessly removable, they did not exist before
+        and belong in $EVAL_RUN_DIR). A tracked path the eval command
+        touched is NOT losslessly fixable — hard fail with HONEST
+        attribution (eval byproducts, never the agent) + remediation text.
+        Runs on success AND failure (a failed eval must not leave byproducts
+        for the retry attempt's gates to blame on the agent either)."""
+        eng = self.engine
+        after = self._status_paths()
+        new_untracked = sorted({p for s, p in after
+                                if s == "??" and p not in paths_before})
+        touched_tracked = sorted({p for s, p in after
+                                  if s != "??" and p not in paths_before})
+        if new_untracked:
+            for rel in new_untracked:
+                full = os.path.join(eng.repo_dir, rel)
+                try:
+                    if os.path.islink(full) or os.path.isfile(full):
+                        os.unlink(full)
+                    elif os.path.isdir(full):
+                        shutil.rmtree(full)
+                except OSError as exc:
+                    raise eng._gate_hard_fail(
+                        f"could not clean the eval byproduct {rel!r}: {exc} "
+                        f"(fail-closed)", eng.state.state)
+                # Prune parent dirs the byproduct left empty (git-invisible,
+                # but a truly clean repo is the honest post-state); stop at
+                # the first non-empty parent / the repo root.
+                parent = os.path.dirname(full)
+                repo_norm = os.path.normpath(eng.repo_dir)
+                while os.path.normpath(parent) != repo_norm:
+                    try:
+                        os.rmdir(parent)
+                    except OSError:
+                        break
+                    parent = os.path.dirname(parent)
+            eng._audit("eval_byproducts_cleaned", {
+                "label": label,
+                "paths": new_untracked,
+                "remediation": "eval commands should write only to "
+                               "$EVAL_RUN_DIR; for python, set "
+                               "PYTHONDONTWRITEBYTECODE=1 in the cmd or "
+                               "gitignore __pycache__/ in the target repo",
+            })
+        if touched_tracked:
+            raise eng._gate_hard_fail(
+                f"the ENGINE's eval command (charter tooling.eval.cmd) "
+                f"modified TRACKED repo path(s): "
+                f"{_cap_list(touched_tracked)} — these are EVAL BYPRODUCTS, "
+                f"not agent work (honest attribution), and a tracked "
+                f"modification is not losslessly auto-cleanable. Fix the "
+                f"eval cmd: write outputs to $EVAL_RUN_DIR only; for "
+                f"python, prefix PYTHONDONTWRITEBYTECODE=1 (fail-closed)",
+                eng.state.state)
 
     # ------------------------------------------------------------------ #
     # Hard-fail checkpoint context (C-P1-1 part 2).

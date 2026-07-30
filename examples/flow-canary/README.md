@@ -25,16 +25,23 @@ the first spawn (no canned table) — that refusal is itself a useful preflight.
 
 ## 1. Create the target repo (throwaway)
 
+Everything the seed creates is COMMITTED in the seed commit — the deliver
+entry requires a workspace clean except the engine-materialized PLAN docs,
+so an untracked charter/requirement would deterministically hard-fail there.
+`__pycache__/` is gitignored because the ENGINE's own eval gate imports
+python from the repo (the engine also auto-cleans new untracked eval
+byproducts, audited — the gitignore keeps the noise out entirely).
+
 ```bash
 export AIDAZI=~/projects/aidazi          # your framework checkout
 export WORK=$(mktemp -d /tmp/flow-canary-XXXX)
 git -C "$WORK" init -q -b main
-printf '.orchestrator/\n' > "$WORK/.gitignore"
+printf '.orchestrator/\n__pycache__/\n' > "$WORK/.gitignore"
 mkdir -p "$WORK/src" "$WORK/docs"
 printf 'def add(a, b):\n    return a + b\n' > "$WORK/src/calc.py"
-git -C "$WORK" add -A && git -C "$WORK" -c user.name=canary -c user.email=c@x commit -qm 'chore: seed'
 cp "$AIDAZI/examples/flow-canary/requirement.canary.md" "$WORK/docs/requirement.md"
 cp "$AIDAZI/examples/flow-canary/charter.canary.yaml"   "$WORK/charter.flow.yaml"
+git -C "$WORK" add -A && git -C "$WORK" -c user.name=canary -c user.email=c@x commit -qm 'chore: seed'
 python3.12 "$AIDAZI/engine-kit/validators/charter_validator.py" "$WORK/charter.flow.yaml"
 ```
 

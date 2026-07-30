@@ -133,6 +133,23 @@ budget is checked before dispatching any state handler (`budget_exceeded`,
   budget-halted flow; raising the budget in the charter does not either
   (resume fail-closes on any charter drift). Restart as a fresh flow under a
   larger budget; a signed budget-raise channel is an explicit v2 follow-up.
+- **Post-sign charter edits are TERMINAL in v1.** Resume refuses ANY charter
+  content drift outright at preflight — a mid-run charter edit would
+  silently change routing/authority, and v1 has no authorized
+  charter-amendment channel. This is DIFFERENT from PLAN / requirement /
+  skill-grant drift, which fails closed into the `plan_signoff` checkpoint
+  with a re-sign route (§6): a charter edit never reaches that gate — there
+  is NO re-signable recovery, the flow restarts fresh. A signed
+  charter-amendment channel (delta-chain style, like the allowlist deltas)
+  is the explicit v2 design follow-up.
+- **Eval byproducts are engine-attributed, never agent-attributed.** The
+  engine snapshots the workspace before every eval-gate run and diffs after:
+  NEW untracked paths the eval command left in the repo (e.g. python
+  `__pycache__`) are auto-cleaned with an `eval_byproducts_cleaned` audit
+  event; a TRACKED path the eval command modified is not losslessly
+  cleanable and hard-fails with honest attribution (fix the eval cmd — write
+  to `$EVAL_RUN_DIR` only; for python, prefix `PYTHONDONTWRITEBYTECODE=1`).
+  Charter authoring advice: gitignore `__pycache__/` in the target repo.
 - **Eval-gate timeout semantics (canonical wording — two DELIBERATE deltas
   vs the legacy driver's `_run_eval_cmd`).** (1) An eval-command TIMEOUT is
   an ordinary eval FAILURE inside the single-retry envelope — the legacy
@@ -288,7 +305,9 @@ HEAD or a same-OID branch switch NEVER satisfies a fingerprint assertion.
 - **Operator note (charter authoring)**: `tooling.eval.cmd` must not collect
   or depend on the QA allowlist directories — QA-written files must never be
   able to influence an eval verdict (flow-governance §8, eval-collection
-  residual; the engine cannot prove what the eval command reads).
+  residual; the engine cannot prove what the eval command reads). It should
+  also not write byproducts into the repo (`PYTHONDONTWRITEBYTECODE=1` /
+  gitignore `__pycache__/` — §4.2 eval-byproduct attribution).
 
 #### 7. `qa_triage_deadlock`
 - **Trigger**: QA's next round re-raises (contests) a finding the deliverer
@@ -405,7 +424,8 @@ recorded in state) — the plan agent never writes files.
 requirement snapshot sha256, charter hash, per-role effective skill hashes}`.
 From then on EVERY post-sign spawn, eval-gate run, and terminal transition
 first re-derives the digest live and compares — drift = STALE = fail-closed
-into the `plan_signoff` checkpoint. The PLAN document is FROZEN until the
+into the `plan_signoff` checkpoint (a post-sign CHARTER edit never reaches
+this comparison: resume refuses it outright, terminal in v1 — §4.2). The PLAN document is FROZEN until the
 flow ends (runtime results go to the `RESULTS.md` sidecar; one optional
 `docs:` backfill commit may follow the ship, outside the engine).
 

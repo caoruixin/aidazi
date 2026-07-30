@@ -25,7 +25,7 @@ sources:
 - path: governance/flow-governance.md
   sha256: 934ee456686a9d70597f2d9921f171a93b3a478f3df43e44aed1e39efd7d8f0a
 - path: process/flow-loop.md
-  sha256: b584bdcb70d71933dba4d395ce448a2fbf1fc3214923e64784451ba7125bc531
+  sha256: ab653fa419307f4f44b8daaeedda52fe7ab94855b27ec04c40ceb96ae6116c2e
 - path: role-cards/flow/plan-agent.md
   sha256: 8017bfa20e55f8b5446a5202212042e769224dfdff3b5ca3d42b36c891a4b4f0
 - path: role-cards/flow/plan-review-agent.md
