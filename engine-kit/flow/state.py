@@ -348,6 +348,10 @@ class FlowState:
     signoff_ref: Optional[str] = None
     in_flight_op: Optional[InFlightOp] = None
     decision_journal: list[DecisionJournalEntry] = field(default_factory=list)
+    #: Cluster C — ENGINE-initiated external effects outside any human decision
+    #: (the deliver-entry PLAN audit commit, R3 P0-5): same intent→done
+    #: discipline + crash reconciliation as decision effect journals.
+    engine_effects: list[EffectJournalEntry] = field(default_factory=list)
     halt: Optional[dict] = None
     budget: Optional[dict] = None
     audit_chain_head: Optional[str] = None
@@ -383,6 +387,8 @@ class FlowState:
                if self.signoff_ref is not None else {}),
             **({"in_flight_op": self.in_flight_op.to_dict()}
                if self.in_flight_op is not None else {}),
+            **({"engine_effects": [e.to_dict() for e in self.engine_effects]}
+               if self.engine_effects else {}),
             **({"halt": dict(self.halt)} if self.halt is not None else {}),
             **({"budget": dict(self.budget)} if self.budget is not None else {}),
             **({"audit_chain_head": self.audit_chain_head}
@@ -427,6 +433,8 @@ class FlowState:
             in_flight_op=InFlightOp.from_dict(ifo) if ifo is not None else None,
             decision_journal=[DecisionJournalEntry.from_dict(e)
                               for e in d.get("decision_journal", [])],
+            engine_effects=[EffectJournalEntry.from_dict(e)
+                            for e in d.get("engine_effects", [])],
             halt=dict(d["halt"]) if d.get("halt") is not None else None,
             budget=dict(d["budget"]) if d.get("budget") is not None else None,
             audit_chain_head=d.get("audit_chain_head"),

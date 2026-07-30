@@ -2,10 +2,12 @@
 """flow.prompts — pure, deterministic spawn-prompt projections
 (flow-orchestration PLAN §4.1 prompts.py).
 
-Cluster B ships the PLAN + PLAN-REVIEW projections; the deliver / qa / triage
-(+ ship summary) projections land with Clusters C/D IN THIS MODULE — keep the
-same shape: one pure ``project_<role>_prompt(...) -> str`` per spawn kind plus
-shared single-source blocks (severity rubric, finding-id stability contract).
+Cluster B ships the PLAN + PLAN-REVIEW projections; Cluster C adds the DELIVER
+projection (``qa_round_context`` is the Cluster D triage re-entry surface —
+same parameter, rendered context passed in); the qa / triage (+ ship summary)
+projections land with Cluster D IN THIS MODULE — keep the same shape: one pure
+``project_<role>_prompt(...) -> str`` per spawn kind plus shared single-source
+blocks (severity rubric, finding-id stability contract).
 
 Every function is a PURE ``str`` producer: no clock, no filesystem, no
 randomness — the same inputs always render the same bytes (golden-tested under
@@ -290,6 +292,139 @@ def project_plan_review_prompt(*, flow_id: str, round_number: int,
     return "\n".join(p for p in parts if p)
 
 
+def _deliver_output_contract_block() -> str:
+    return (
+        "## Output contract (schemas/flow/flow-deliver-verdict.schema.json)\n"
+        "Return EXACTLY ONE JSON object, nothing else:\n"
+        "```json\n"
+        "{\n"
+        '  "schema": "flow-deliver-verdict@1",\n'
+        '  "summary": "<what was delivered, honestly>",\n'
+        '  "gates": [\n'
+        '    {"name": "<gate>", "cmd": "<command you ran>",\n'
+        '     "status": "pass" | "fail" | "skipped",\n'
+        '     "output_tail": "<REAL output tail — never a paraphrase>"}\n'
+        "  ],\n"
+        '  "e2e_smoke": {"performed": true | false,\n'
+        '                "description": "<the ONE live smoke you ran>",\n'
+        '                "result": "pass" | "fail"},\n'
+        '  "commit_refs": ["<commit sha>", ...],\n'
+        '  "known_not_done": ["<honest not-done vs the signed plan>", ...]\n'
+        "}\n"
+        "```\n"
+        "- If you are GENUINELY BLOCKED (missing dependency, contradictory\n"
+        '  requirement, broken environment): add "blocked": {"reason": "<why>"}\n'
+        "  with commit_refs [] and report honestly — the engine escalates to a\n"
+        "  human. NEVER fabricate success.\n"
+        "- Self-reported gates never substitute for the engine-run eval gate.\n"
+    )
+
+
+def project_deliver_prompt(*, flow_id: str, mission: dict, plan_doc: dict,
+                           locked_decisions: Sequence[str] = (),
+                           do_not_touch: Sequence[str] = (),
+                           deliberately_not_delivered: Sequence[str] = (),
+                           eval_cmd: str = "",
+                           granted_skills: Sequence[str] = (),
+                           qa_round_context: str = "",
+                           eval_retry_context: str = "") -> str:
+    """The flow_deliver spawn projection (Cluster C; PLAN §4.2 deliver_pending
+    + §5.4 compact-flow-deliver-prompt shape).
+
+    ``plan_doc`` is the state-recorded ``{path, sha256, version}`` triple —
+    the prompt POINTS at the engine-committed PLAN document (the deliverer
+    reads it from the repo and verifies the sha) rather than embedding it.
+    ``qa_round_context`` is empty for the initial deliver; Cluster D passes the
+    rendered triage context (QA findings + dispositions) through the SAME
+    parameter. ``eval_retry_context`` carries the engine-run eval failure tail
+    for the single bounded re-spawn."""
+    mission_id = str((mission or {}).get("id", ""))
+    mission_goal = str((mission or {}).get("goal", ""))
+    plan_path = str((plan_doc or {}).get("path", ""))
+    plan_sha = str((plan_doc or {}).get("sha256", ""))
+    plan_version = (plan_doc or {}).get("version", "?")
+    parts: list[str] = [
+        f"# Flow Deliver Agent — flow `{flow_id}`, PLAN v{plan_version}\n",
+        ("You are the SINGLE deliver agent of the aidazi flow chain "
+         "(plan → plan review → HUMAN plan signoff → deliver → qa). Implement "
+         "the ENTIRE human-signed plan in this one session — the plan is the "
+         "requirements document; there is no milestone split.\n"),
+        "## Mission (charter fragment)\n"
+        f"- id: {mission_id}\n"
+        f"- goal: {mission_goal}\n",
+        "## The signed plan (your ONLY scope envelope)\n"
+        f"- read it from the repo: `{plan_path}`\n"
+        f"- verify before starting: sha256 `{plan_sha}` (v{plan_version})\n"
+        "- If the file is missing or its sha does not match, STOP and return "
+        "a blocked verdict — never implement an unverified plan.\n"
+        "- Never edit the plan document or anything under `docs/plans/` or "
+        "`.orchestrator/flow/` (engine-owned artifact surfaces).\n",
+    ]
+    envelope: list[str] = ["## Scope envelope (engine-enforced)\n"]
+    if locked_decisions:
+        envelope.append("Locked decisions (implement as decided — never "
+                        "overturn silently):\n" + "\n".join(
+                            f"- {d}" for d in locked_decisions) + "\n")
+    if do_not_touch:
+        envelope.append("do_not_touch (the engine MECHANICALLY checks your "
+                        "full diff — committed AND uncommitted — against "
+                        "these globs; any hit halts the flow):\n" + "\n".join(
+                            f"- `{g}`" for g in do_not_touch) + "\n")
+    if deliberately_not_delivered:
+        envelope.append("Deliberately NOT delivered (signed non-goals — do "
+                        "not implement):\n" + "\n".join(
+                            f"- {x}" for x in deliberately_not_delivered)
+                        + "\n")
+    if len(envelope) > 1:
+        parts.append("".join(envelope))
+    if eval_retry_context:
+        parts.append(
+            "## Previous eval-gate failure (this is the SINGLE bounded retry)\n"
+            "The engine ran the deterministic eval gate after your previous "
+            "attempt and it FAILED. Fix the cause, then re-run the gates "
+            "yourself before returning — a second engine-side failure halts "
+            "to a human.\n"
+            "```\n"
+            f"{eval_retry_context.rstrip()}\n"
+            "```\n")
+    parts.append(
+        "## Offline gates (bring them to green BEFORE returning)\n"
+        "- Run the plan's tests/lint/build gates yourself and report each in "
+        "`gates` with its REAL output tail.\n"
+        + (f"- The ENGINE then deterministically re-runs the charter eval "
+           f"gate: `{eval_cmd}` (CWD = the run artifacts dir; "
+           f"$EVAL_REPO_DIR = the work repo). It fails ⇒ one bounded retry, "
+           f"then a human gate.\n" if eval_cmd else "")
+        + "- Self-reported green never substitutes for the engine-run gate.\n")
+    parts.append(
+        "## Live end-to-end smoke (ONE bounded run)\n"
+        "Run the plan's live e2e smoke EXACTLY ONCE if the delivery has a "
+        "runnable surface: one bounded run, no retry loops, no polling. "
+        "Report it honestly in `e2e_smoke` (performed + pass/fail). If "
+        "nothing is live-runnable, report performed: false with the reason "
+        "in `description`.\n")
+    parts.append(
+        "## Commit discipline\n"
+        "- Commit your work under the convention `feat(<scope>): <what>` "
+        "(logically grouped commits are fine) BEFORE returning.\n"
+        "- The engine requires a CLEAN tree when you return — uncommitted "
+        "work is a hard fail; commits are the delivery unit.\n"
+        "- Never rewrite history past the engine-recorded baseline and never "
+        "create commits outside this repo.\n")
+    if granted_skills:
+        rows = "\n".join(f"- `{s}`" for s in granted_skills)
+        parts.append(
+            "## Granted skills (plan-requested, human-signed via the charter "
+            "overlay)\n"
+            f"{rows}\n"
+            "Their guidance is mounted into this session; apply them where "
+            "relevant.\n")
+    if qa_round_context:
+        parts.append(qa_round_context.rstrip() + "\n")
+    parts.append(_deliver_output_contract_block())
+    return "\n".join(p for p in parts if p)
+
+
 __all__ = [
     "MAX_PLAN_REQUESTED_SKILLS",
     "PLAN_SECTIONS",
@@ -297,4 +432,5 @@ __all__ = [
     "finding_id_stability_block",
     "project_plan_prompt",
     "project_plan_review_prompt",
+    "project_deliver_prompt",
 ]

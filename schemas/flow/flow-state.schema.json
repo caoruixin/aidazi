@@ -224,6 +224,13 @@
       },
       "description": "Three-phase, crash-safe human-decision ingestion (R2 P0-5 / R3 P0-4). Appended-to only; persisted atomically with the state."
     },
+    "engine_effects": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/effect_journal_entry"
+      },
+      "description": "ENGINE-initiated external effects that belong to no human decision (Cluster C: the deliver-entry PLAN audit commit — R3 P0-5). Same intent → execute → verify → done discipline and crash reconciliation as decision effect journals: an intent entry whose workspace still matches its pre-fingerprint is REDONE, one whose effect verifiably landed is marked done (skip), anything else escalates to inflight_recovery. Conditionally emitted (absent == empty; additive to the G1 contract)."
+    },
     "halt": {
       "type": [
         "object",

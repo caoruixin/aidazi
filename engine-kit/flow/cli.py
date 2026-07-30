@@ -38,6 +38,7 @@ try:
         EXIT_DONE, EXIT_ENDED, EXIT_ERROR, EXIT_INVALID, EXIT_PAUSED,
         FlowEngine)
     from .state import FlowHardFail  # noqa: E402
+    from . import deliver as flow_deliver  # noqa: E402
     from . import plan_loop as flow_plan_loop  # noqa: E402
     from . import signoff as flow_signoff  # noqa: E402
 except ImportError:  # pragma: no cover - script execution (no package context)
@@ -47,6 +48,7 @@ except ImportError:  # pragma: no cover - script execution (no package context)
         EXIT_DONE, EXIT_ENDED, EXIT_ERROR, EXIT_INVALID, EXIT_PAUSED,
         FlowEngine)
     from state import FlowHardFail  # noqa: E402
+    import deliver as flow_deliver  # noqa: E402
     import plan_loop as flow_plan_loop  # noqa: E402
     import signoff as flow_signoff  # noqa: E402
 
@@ -242,6 +244,7 @@ def main(argv: Optional[list[str]] = None, *,
             allow_real=args.allow_real,
         )
         flow_plan_loop.wire(engine)  # Cluster B: plan loop + signoff surface
+        flow_deliver.wire(engine)    # Cluster C: deliver step + retry applier
     except (FlowHardFail, ValueError, OSError) as exc:
         print(f"flow: cannot construct engine — {exc}")
         return EXIT_INVALID
