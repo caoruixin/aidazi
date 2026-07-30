@@ -151,6 +151,16 @@ BUDGET_ENTRIES: list = [
      "kind": "skills", "task_signals": ["interaction"]},
     {"key": "skills:dev:performance", "role": "dev", "task_kind": None,
      "kind": "skills", "task_signals": ["performance"]},
+    # Flow-mode roles (flow-orchestration PLAN §5.3-bis). G1: the cold-start sets are
+    # the governance trio ONLY (load_sizer._FLOW_ROLE_COLD_START placeholders — G3
+    # lands role-cards/flow/* + briefing docs and regenerates this baseline). Tracked
+    # from day one so flow cold-start growth is a checkable regression, not a surprise.
+    # NO skills: rows yet — flow role_defaults land in G3 (an empty set would bake a
+    # zero baseline = a permanent missing_baseline anomaly).
+    {"key": "flow_plan", "role": "flow_plan", "task_kind": None},
+    {"key": "flow_plan_review", "role": "flow_plan_review", "task_kind": None},
+    {"key": "flow_deliver", "role": "flow_deliver", "task_kind": None},
+    {"key": "flow_qa", "role": "flow_qa", "task_kind": None},
 ]
 
 

@@ -166,6 +166,17 @@ TASK_SCOPED_COLD_START: dict = {
     ],
 }
 
+#: Flow-mode roles (flow-orchestration PLAN §5.3-bis; internal flow_* keys per the
+#: effective_role_config descriptor registry — drift-guard-tested against it).
+#: G1 PLACEHOLDER cold-start sets: the always-load governance trio ONLY (prepended
+#: by role_cold_start_roots for every role) — deliberately EMPTY per-role lists so
+#: no root is missing (a missing mandatory root is a non-waivable context-budget
+#: anomaly). Cluster G3 lands role-cards/flow/*.md + the flow briefing docs, fills
+#: these lists, and regenerates data/context_budget_baseline.yaml.
+FLOW_ROLES: tuple = ("flow_plan", "flow_plan_review", "flow_deliver", "flow_qa")
+_FLOW_ROLE_COLD_START: dict = {role: [] for role in FLOW_ROLES}
+ROLE_COLD_START.update(_FLOW_ROLE_COLD_START)
+
 #: CONDITIONAL hard-constraint source (NOT in the skills-off baseline above). All five
 #: role cards mandate loading ``process/role-skill-model.md`` when the role's skills are
 #: active (acceptance-agent.md:253, dev-agent.md:156, research-agent.md:181,
@@ -202,9 +213,18 @@ DYNAMIC_COLDSTART: dict = {
                "eval/bad_cases/* (§2.4)"],
     "acceptance": ["adopter inputs: research-brief closure_contract, dev F5 evidence "
                    "artifacts, latest codex-findings, prior acceptance reports (§2.5)"],
+    # Flow mode (PLAN §5.3-bis) — run-dynamic inputs the engine projects per spawn.
+    "flow_plan": ["requirement snapshot, round ledger + latest plan-review verdict "
+                  "(revision rounds), granted skill bodies (flow PLAN §4.2)"],
+    "flow_plan_review": ["signed requirement snapshot, the plan document under review, "
+                         "round-history projection (flow PLAN §4.2)"],
+    "flow_deliver": ["signed PLAN.md (+sha), locked_decisions/do_not_touch/offline-gates "
+                     "projection, qa_round_context on triage (flow PLAN §4.2)"],
+    "flow_qa": ["signed PLAN.md (the requirement doc), env_fixtures + allowlist + "
+                "reverify_round_context projections (flow PLAN §4.2)"],
 }
 
-ROLES: tuple = ("research", "deliver", "dev", "review", "acceptance")
+ROLES: tuple = ("research", "deliver", "dev", "review", "acceptance") + FLOW_ROLES
 
 #: Δ-19 Phase 2-β — RUN-DYNAMIC acceptance artifacts (the per-milestone requirement-context
 #: source facts + the derived gap_report + the functional checklist). These are RESOLVER-BOUND

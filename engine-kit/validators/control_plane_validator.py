@@ -81,6 +81,7 @@ CONTROL_ROADMAP_MUTATIONS_REL = ".orchestrator/control/roadmap-mutations.jsonl"
 FORBIDDEN_DEFAULT_PATTERNS = tuple(sorted(REQUIRED_FORBID | {
     "aidazi/process/delivery-loop.md",
     "aidazi/process/campaign-loop.md",
+    "aidazi/process/flow-loop.md",
 }))
 
 CONTROL_BLOCK_RE = re.compile(

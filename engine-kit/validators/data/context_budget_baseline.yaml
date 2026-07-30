@@ -256,5 +256,49 @@ entries:
   task_signals:
   - performance
   total_bytes: 14210
+- by_purpose:
+    governance: 66063
+  est_tokens: 16515
+  files:
+    governance/authoring-kernel.md: 12328
+    governance/constitution-core.md: 29141
+    governance/context_briefing.md: 24594
+  key: flow_plan
+  role: flow_plan
+  task_kind: null
+  total_bytes: 66063
+- by_purpose:
+    governance: 66063
+  est_tokens: 16515
+  files:
+    governance/authoring-kernel.md: 12328
+    governance/constitution-core.md: 29141
+    governance/context_briefing.md: 24594
+  key: flow_plan_review
+  role: flow_plan_review
+  task_kind: null
+  total_bytes: 66063
+- by_purpose:
+    governance: 66063
+  est_tokens: 16515
+  files:
+    governance/authoring-kernel.md: 12328
+    governance/constitution-core.md: 29141
+    governance/context_briefing.md: 24594
+  key: flow_deliver
+  role: flow_deliver
+  task_kind: null
+  total_bytes: 66063
+- by_purpose:
+    governance: 66063
+  est_tokens: 16515
+  files:
+    governance/authoring-kernel.md: 12328
+    governance/constitution-core.md: 29141
+    governance/context_briefing.md: 24594
+  key: flow_qa
+  role: flow_qa
+  task_kind: null
+  total_bytes: 66063
 generated_from: load_sizer framework-static cold-start sizing (WP-9)
 version: 1
