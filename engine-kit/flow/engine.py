@@ -501,7 +501,7 @@ class FlowEngine:
                 return EXIT_DONE
             if self.state.state == STATE_HALTED:
                 return self._halted_rc()
-            if self._budget_exceeded():
+            if self._check_budget():
                 continue  # budget checkpoint fired → state is now halted
             handler = self._handlers.get(self.state.state)
             if handler is None:
@@ -839,7 +839,7 @@ class FlowEngine:
                 f"flow-state.schema.json: {err}", state=self.state.state)
         save_state(self.state, self.state_path, now=now)
 
-    def _budget_exceeded(self) -> bool:
+    def _check_budget(self) -> bool:
         """Wall-clock budget guard (injected clock). Exceeded → budget
         checkpoint + HALTED, returns True. Absent/malformed cap ⇒ no check
         (matches the legacy engine's lenient budget-shape posture)."""
