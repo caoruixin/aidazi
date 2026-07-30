@@ -154,10 +154,11 @@
   notes: 'Effect-journaled (intent -> execute -> post-verify -> done); crash reconciliation redoes/skips/escalates by fingerprint.'
 - id: fg-4-f3-mechanical-scope-gate
   anchor: 'governance/flow-governance.md §4 F#3'
-  statement: 'The scope guard MUST mechanically check the FULL change set — committed range plus staged/unstaged/untracked, renames both sides, symlink and gitlink changes as automatic violations — against do_not_touch plus protected surfaces, on the first deliver AND every triage round, over the per-operation delta AND the cumulative delta; a hit fires scope_deviation BEFORE the eval gate and before any QA round.'
+  statement: 'The scope guard MUST mechanically check the FULL change set — committed range plus staged/unstaged/untracked, renames both sides, symlink and gitlink changes as automatic violations — against do_not_touch plus protected surfaces, on the first deliver AND every triage round, over the per-operation delta AND the cumulative delta; violations fire BEFORE the eval gate and before any QA round, classified by tier — charter-scope hits fire scope_deviation, protected-baseline hits fire forbidden_list_redline.'
   roles: [flow_deliver, orchestrator]
   condition: deliver_or_triage_change
   current_enforcement: 'flow:scope_guard.check_scope'
+  notes: 'The tier classification itself is rowed as fg-5-redline-classification (flow:scope_guard.redline_hits); the fire site is deliver.DeliverStep.fire_scope_checkpoint, shared by the deliver and triage gates.'
 - id: fg-4-f3-pre-epoch-gate
   anchor: 'governance/flow-governance.md §4 F#3'
   statement: 'A baseline re-epoch (newly committed plan version after re-scope/re-sign) MUST be admitted only after the pre-epoch delta old_baseline..HEAD passes the scope gate under the live envelope, and protected surfaces are NEVER epoch-relative — they bind absolutely regardless of baseline moves.'
@@ -242,6 +243,14 @@
   roles: [orchestrator]
   condition: runtime
   current_enforcement: 'flow:engine.FlowEngine._fire_checkpoint'
+  notes: 'The formerly-dangling forbidden_list_redline trigger is wired via the scope-gate tier classification — see fg-5-redline-classification.'
+- id: fg-5-redline-classification
+  anchor: 'governance/flow-governance.md §5'
+  statement: 'A protected-baseline (Tier-0) hit in the deliver/triage scope gate MUST fire forbidden_list_redline instead of scope_deviation, with revert_and_resume and abort as the ONLY remedies (no extension path) and redline winning on mixed hits; QA-side Tier-0 writes route through the per-round allowlist gate as qa_allowlist_violation (quarantine plus the revert remedy) — the write is never accepted on either route.'
+  roles: [flow_deliver, flow_qa, orchestrator]
+  condition: deliver_or_triage_change
+  current_enforcement: 'flow:scope_guard.redline_hits'
+  notes: 'Fire site: deliver.DeliverStep.fire_scope_checkpoint (shared by the deliver, pre-epoch, and triage gates); the schema binds forbidden_list_redline to exactly {revert_and_resume, abort}.'
 - id: fg-5-decision-three-phase
   anchor: 'governance/flow-governance.md §5'
   statement: 'Every human checkpoint resolution MUST travel as one digest-bound flow-checkpoint-decision file ingested three-phase (validated, applied, consumed) with kind-specific validators running BEFORE journaling; a digest mismatch or an already-consumed decision is refused, never replayed.'
@@ -297,7 +306,7 @@
   notes: 'Operator note carried in process/flow-loop.md (G3); the engine cannot prove what tooling.eval.cmd reads.'
 - id: fg-8-honest-limits-declared
   anchor: 'governance/flow-governance.md §8'
-  statement: 'The v1 blind spots — .gitignore invisibility, the shared worktree, the clean-tree QA-artifact exemption, forward-commit quarantine routing, terminal budget_exceeded, prose-level scope drift, permission-level read_only — MUST stay honestly declared and covered by the stacked mitigations (different model, per-round gate, double HEAD equality, human ship review), never presented as hard walls.'
+  statement: 'The v1 blind spots — .gitignore invisibility, the shared worktree, the clean-tree QA-artifact exemption, forward-commit quarantine routing, terminal budget_exceeded, the not-yet-ingestible extend_scope action, prose-level scope drift, permission-level read_only — MUST stay honestly declared and covered by the stacked mitigations (different model, per-round gate, double HEAD equality, human ship review), never presented as hard walls.'
   roles: [orchestrator, customer]
   condition: always
   current_enforcement: none-judgment

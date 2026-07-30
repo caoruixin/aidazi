@@ -1998,13 +1998,16 @@ def _check_flow_tooling_exclusivity(charter: dict, report: Report, mode: str) ->
 
 
 def _check_flow_independence_pair(tooling: dict, checker: str, author: str,
-                                  report: Report) -> None:
+                                  report: Report,
+                                  invariant: str = "F#4") -> None:
     """ERROR-level independence for one (checker, author) pair: the EFFECTIVE
     harness (``harness`` with truthy ``agent_kind`` fallback — the exact runtime
     routing idiom, shared helper ``_effective_harness``) must differ AND the model
     must differ AND both sides must be PROVABLE (declared non-empty). Same harness
     OR same model OR anything unprovable ⇒ ERROR — there is deliberately NO WARN
-    tier (flow PLAN F#4 / §4.4; the R1-resolved constitution-validator conflict)."""
+    tier (flow PLAN §4.4; the R1-resolved constitution-validator conflict).
+    ``invariant`` labels the governance invariant in the error text: F#4 for the
+    qa-vs-deliver pair, F#2 for plan_review-vs-plan."""
     ccfg = tooling.get(checker)
     acfg = tooling.get(author)
     if not isinstance(ccfg, dict) or not isinstance(acfg, dict):
@@ -2018,7 +2021,7 @@ def _check_flow_independence_pair(tooling: dict, checker: str, author: str,
             f"independence of '{checker}' vs '{author}' is UNPROVABLE: role(s) "
             f"{which} declare no effective harness (harness/agent_kind); an "
             f"unprovable independence claim is an ERROR, not a warning "
-            f"(flow PLAN §4.4 / F#4)",
+            f"(flow PLAN §4.4 / {invariant})",
             base,
         )
     elif c_h == a_h:
@@ -2026,7 +2029,7 @@ def _check_flow_independence_pair(tooling: dict, checker: str, author: str,
             "flow_independence",
             f"'{checker}' and '{author}' route the SAME effective harness "
             f"('{c_h}'); the flow checker must run a different harness than the "
-            f"author it judges (flow PLAN §4.4 / F#4 — no WARN tier)",
+            f"author it judges (flow PLAN §4.4 / {invariant} — no WARN tier)",
             f"{base}.harness",
         )
     c_m, a_m = ccfg.get("model"), acfg.get("model")
@@ -2038,7 +2041,7 @@ def _check_flow_independence_pair(tooling: dict, checker: str, author: str,
             "flow_independence",
             f"independence of '{checker}' vs '{author}' is UNPROVABLE: role(s) "
             f"{which} declare no model; an unprovable independence claim is an "
-            f"ERROR, not a warning (flow PLAN §4.4 / F#4)",
+            f"ERROR, not a warning (flow PLAN §4.4 / {invariant})",
             base,
         )
     elif c_m == a_m:
@@ -2046,7 +2049,7 @@ def _check_flow_independence_pair(tooling: dict, checker: str, author: str,
             "flow_independence",
             f"'{checker}' and '{author}' declare the SAME model ('{c_m}'); the "
             f"flow checker must run a different model than the author it judges "
-            f"(flow PLAN §4.4 / F#4 — no WARN tier)",
+            f"(flow PLAN §4.4 / {invariant} — no WARN tier)",
             f"{base}.model",
         )
 
@@ -2057,8 +2060,10 @@ def _check_qa_independence(charter: dict, report: Report) -> None:
     tooling = charter.get("tooling")
     if not isinstance(tooling, dict):
         return
-    _check_flow_independence_pair(tooling, "qa", "deliver", report)
-    _check_flow_independence_pair(tooling, "plan_review", "plan", report)
+    _check_flow_independence_pair(tooling, "qa", "deliver", report,
+                                  invariant="F#4")
+    _check_flow_independence_pair(tooling, "plan_review", "plan", report,
+                                  invariant="F#2")
 
 
 def _norm_glob(g: Any) -> str:

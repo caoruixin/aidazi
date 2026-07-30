@@ -16,7 +16,11 @@ Given a repo, a baseline commit, and HEAD, produce the FULL change set —
 — and check EVERY touched path against the plan's ``do_not_touch`` globs plus
 the protected surfaces (the quickfix policy ``mandatory_surfaces`` baseline ∪
 the flow artifact surfaces). Violations come back STRUCTURED (path + the
-matched glob / surface id) for the ``scope_deviation`` checkpoint body.
+matched glob / surface id) for the checkpoint body, CLASSIFIED by tier
+(``redline_hits``): a protected-BASELINE hit routes to the
+``forbidden_list_redline`` checkpoint (revert/abort only, flow-loop.md §4.3
+#5); charter-scope hits (do_not_touch, symlink/gitlink conservatism) route to
+``scope_deviation``; on mixed hits redline wins (strictest).
 
 Baselines: Cluster C calls this with ``state.pre_deliver_baseline`` (the
 signed-plan epoch baseline, recorded right after the engine's PLAN audit
@@ -339,6 +343,24 @@ def check_scope(
     return res
 
 
+def redline_hits(res: ScopeCheckResult) -> list[dict]:
+    """Tier-0 classification of a scope-gate result (flow-loop.md §4.3 #5,
+    G2 verification P1-1): the hits that MUST route to the
+    ``forbidden_list_redline`` checkpoint (revert_and_resume / abort ONLY — no
+    extension path) instead of ``scope_deviation`` — any touch of the
+    protected BASELINE (quickfix ``mandatory_surfaces`` ∪ the flow artifact
+    surfaces, i.e. exactly the ``load_flow_protected`` set the deliver/triage
+    gates pass in). Charter-scope hits (``do_not_touch``) and symlink/gitlink
+    conservatism stay ``scope_deviation`` territory (a human may legitimately
+    extend the envelope over those); on MIXED hits the caller fires redline
+    (strictest wins). A special change AT a protected path appears in
+    ``protected_hits`` too, so it classifies as redline automatically.
+    QA-side Tier-0 writes are NOT routed here — they surface through the
+    per-round allowlist gate as ``qa_allowlist_violation`` (quarantine + the
+    revert remedy; stated in flow-loop.md §4.3 #5)."""
+    return list(res.protected_hits)
+
+
 __all__ = [
     "FLOW_PROTECTED_SURFACES",
     "ScopeCheckResult",
@@ -347,4 +369,5 @@ __all__ = [
     "collect_committed",
     "collect_worktree",
     "check_scope",
+    "redline_hits",
 ]

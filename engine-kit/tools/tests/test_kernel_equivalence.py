@@ -381,10 +381,10 @@ class FlowGovernanceRealInventoryTests(unittest.TestCase):
         self.assertEqual(result["warnings"], [], msg=str(result["warnings"]))
 
     def test_08_floor_registered_and_met(self):
-        self.assertEqual(ke.EXPECTED_MIN_ROWS.get("08-flow-governance.yaml"), 45)
+        self.assertEqual(ke.EXPECTED_MIN_ROWS.get("08-flow-governance.yaml"), 46)
         result = ke.check()
         self.assertGreaterEqual(
-            result["stats"]["rows_per_file"].get("08-flow-governance.yaml", 0), 45)
+            result["stats"]["rows_per_file"].get("08-flow-governance.yaml", 0), 46)
 
     def test_manifest_binds_flow_governance_at_live_sha(self):
         with open(self.INV_DIR / "_sources.yaml", encoding="utf-8") as fh:

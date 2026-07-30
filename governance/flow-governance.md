@@ -93,7 +93,9 @@ from silent edits to constitutional text.
   grant ever mounts on `qa` or `plan_review` (judge independence). Accepted
   grants apply to later plan revisions and to deliver/triage, and they enter
   the per-role effective skill hashes that gate 1 freezes — a post-sign
-  grant change goes stale, not silently live.
+  grant change goes stale, not silently live. (The author-mount denylist is
+  curation-dependent; a Cluster-B tripwire test guards that the catalog's
+  judge/gate skills stay covered by it.)
 - **Distinct-naming rule.** The flow implementer is always written
   "Flow Deliver (Implementer)" wherever confusion is possible: it WRITES CODE.
   The delivery chain's Deliver role ("Delivery-Loop Deliver (Tech Lead)")
@@ -186,8 +188,13 @@ enforcement, as built:
 - Protected surfaces are NEVER epoch-relative: they bind absolutely,
   regardless of where any baseline moves.
 
-A violation fires the `scope_deviation` checkpoint BEFORE the eval gate and
-before any QA round.
+Violations fire BEFORE the eval gate and before any QA round, CLASSIFIED by
+tier: a charter-scope hit (`do_not_touch`, or the symlink/gitlink
+conservatism) fires the `scope_deviation` checkpoint; a protected-BASELINE
+hit — any touch of the quickfix mandatory surfaces or the flow artifact
+surfaces — fires `forbidden_list_redline` instead, whose only remedies are
+revert and abort (no extension path exists there). On mixed hits the redline
+checkpoint wins (strictest).
 
 **§4 F#4 — QA is independent, write-confined, and execution-grounded.**
 The QA agent's effective harness AND model must both differ from the deliver
@@ -251,8 +258,10 @@ the machine mirror is the validator's flow checkpoint tuple + the
 3. `plan_signoff` — plan review passes; human gate 1 (rc10).
 4. `scope_deviation` — the mechanical scope guard hits, or a role
    self-reports an out-of-envelope change.
-5. `forbidden_list_redline` — a Tier-0 protected surface is touched by a
-   role's output or detected over a diff/verdict.
+5. `forbidden_list_redline` — the deliver/triage scope gate classifies a
+   protected-BASELINE (Tier-0) hit; redline wins on mixed hits, and its only
+   remedies are revert and abort. QA-side Tier-0 writes surface through the
+   allowlist gate as `qa_allowlist_violation` (quarantine + revert) instead.
 6. `deliver_gate_hard_fail` — the eval gate fails after its one bounded
    retry, or any flow spawn hard-faults (adapter error / schema-invalid
    verdict / pre-spawn fingerprint refusal).
@@ -351,6 +360,12 @@ not. Adopters and reviewers should know exactly where the walls are:
   budget-halted flow, and a charter edit cannot either (resume fail-closes on
   charter drift). The work restarts as a fresh flow under a larger budget; a
   signed budget-raise channel is an explicit v2 follow-up.
+- **`extend_scope` is not yet ingestible.** The decision schema binds an
+  `extend_scope` action at `scope_deviation`, but v1 registers no applier for
+  it — the engine refuses such a decision fail-closed before journaling, and
+  checkpoint bodies do not advertise it. Widening the envelope in v1 means
+  revert, or abort and re-plan; an ingestible scope-amendment signoff delta
+  is a v2 follow-up.
 - **Eval-collection residual.** The engine cannot prove what
   `tooling.eval.cmd` reads. A charter's eval command must not collect
   QA-allowlisted directories into the gate, or QA-written files could

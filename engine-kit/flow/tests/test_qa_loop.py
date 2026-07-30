@@ -29,7 +29,8 @@ from adapters import MockAdapter  # noqa: E402
 from flow import deliver as flow_deliver  # noqa: E402
 from flow import qa_loop as flow_qa  # noqa: E402
 from flow import plan_loop, signoff  # noqa: E402
-from flow.deliver import CHECKPOINT_SCOPE_DEVIATION  # noqa: E402
+from flow.deliver import (  # noqa: E402
+    CHECKPOINT_FORBIDDEN_LIST_REDLINE, CHECKPOINT_SCOPE_DEVIATION)
 from flow.engine import (  # noqa: E402
     CHECKPOINT_DELIVER_GATE_HARD_FAIL, CHECKPOINT_INFLIGHT_RECOVERY,
     EXIT_DONE, EXIT_ENDED, EXIT_PAUSED, FlowEngine)
@@ -551,6 +552,26 @@ class TriageGateTests(QALoopTestBase):
                          STATE_TRIAGE_FIX_PENDING)
         ev = self.audit_events("scope_deviation")
         self.assertEqual(ev[0]["payload"]["phase"], "triage-per-operation")
+
+    def test_triage_protected_surface_hit_fires_forbidden_list_redline(self):
+        # G2 P1-1: the triage gates share the deliver classification — a
+        # Tier-0 (protected-baseline) triage commit fires redline, not
+        # scope_deviation.
+        canned = self.one_p0_canned()
+        canned[("triage", 0)] = committing_triage(
+            self.repo, 1, [disposition("F1")],
+            files={"governance/evil.md": "tier-0 triage write\n"})
+        eng = self.start_flow(canned)
+        rc = eng.run(resume=True)
+        self.assertEqual(rc, EXIT_PAUSED)
+        self.assert_paused_at(eng, CHECKPOINT_FORBIDDEN_LIST_REDLINE)
+        self.assertEqual(eng.state.halt["halt_resume_state"],
+                         STATE_TRIAGE_FIX_PENDING)
+        self.assertEqual(self.audit_events("scope_deviation"), [])
+        ev = self.audit_events("forbidden_list_redline")
+        self.assertEqual(ev[0]["payload"]["phase"], "triage-per-operation")
+        self.assertIn({"path": "governance/evil.md", "surface": "governance"},
+                      ev[0]["payload"]["protected_hits"])
 
     def _marker_eval_charter(self) -> dict:
         charter = qa_charter()

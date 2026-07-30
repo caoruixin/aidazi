@@ -5,7 +5,7 @@ doc_category: live
 status: current
 implementation_status: partial
 source_of_truth: this file (checkpoint semantics §4.3); docs/plans/flow-orchestration/PLAN.md is the delivery-time requirements doc
-last_reviewed: 2026-07-30
+last_reviewed: 2026-07-31
 review_cadence: every flow-orchestration cluster
 supersedes: []
 superseded_by: null
@@ -113,25 +113,39 @@ HEAD or a same-OID branch switch NEVER satisfies a fingerprint assertion.
 - **Trigger**: the mechanical scope guard finds the deliver/triage diff
   (pre-deliver..HEAD, incl. renames/submodules/untracked; per-operation delta AND
   the cumulative delta vs the signed plan on every triage round — R2 P0-3)
-  touching `do_not_touch`/protected globs, OR a role self-reports an
-  out-of-envelope change. Fires BEFORE the eval gate and before any QA round.
+  touching the CHARTER-SCOPE envelope — `do_not_touch` globs, or the
+  symlink/gitlink conservatism — OR a role self-reports an out-of-envelope
+  change. Protected-BASELINE hits route to #5 `forbidden_list_redline` instead
+  (mixed hits: redline wins). Fires BEFORE the eval gate and before any QA
+  round.
 - **Actions**: `revert_and_resume` (target fingerprint required; effect-journaled
-  revert) · `extend_scope` (scope_delta + rationale; appends a signoff delta) ·
-  `abort`.
+  revert) · `abort` · `extend_scope` (scope_delta + rationale; appends a signoff
+  delta) — **schema-bound but NOT ingestible in v1**: no applier is registered,
+  the engine refuses it fail-closed before journaling, and checkpoint bodies do
+  not advertise it (v1 widening = revert, or abort + re-plan).
 - **Resume**: `revert_and_resume` → back to the state that dispatched the
-  violating operation, workspace at the target fingerprint. `extend_scope` →
-  re-run the scope guard under the amended envelope, then continue the normal
-  transition (eval gate → QA). `abort` → `halted`.
+  violating operation, workspace at the target fingerprint. `extend_scope`
+  (v2, once its applier lands) → re-run the scope guard under the amended
+  envelope, then continue the normal transition (eval gate → QA). `abort` →
+  `halted`.
 
 #### 5. `forbidden_list_redline`
-- **Trigger**: a role's output — or engine detection over a diff/verdict —
-  touches a Tier-0 forbidden surface (Constitution §1.7 forbidden list). The
-  trigger is executable (R2 P1-6): the engine checks role outputs and guard
-  results against the Tier-0 surfaces at every consume step.
+- **Trigger**: the deliver/triage mechanical scope gate CLASSIFIES its hits
+  (`flow.scope_guard.redline_hits`): any protected-BASELINE hit — the quickfix
+  policy `mandatory_surfaces` ∪ the flow artifact surfaces (the
+  `load_flow_protected` set) — fires THIS checkpoint instead of
+  `scope_deviation`; on mixed hits redline wins (strictest). The trigger is
+  executable (R2 P1-6) at exactly those gates: the first deliver, the
+  pre-epoch re-baseline, and every triage round (per-operation + cumulative
+  deltas). QA-side writes touching Tier-0 surfaces surface through the
+  per-round allowlist gate and route as `qa_allowlist_violation` (verdict
+  quarantined + the revert remedy) — deliberate, precisely-stated v1 routing:
+  the write is never accepted on either route.
 - **Actions**: `revert_and_resume` (target fingerprint required) · `abort`.
 - **Resume**: `revert_and_resume` → workspace restored, the flow re-enters the
   state that produced the violation with the violation recorded in the ledger.
-  `abort` → `halted`. There is NO acceptance path for a Tier-0 touch.
+  `abort` → `halted`. There is NO acceptance path for a Tier-0 touch — no
+  extend/re-scope action exists at this checkpoint.
 
 #### 6. `deliver_gate_hard_fail`
 - **Trigger**: the engine-run eval gate (`tooling.eval.cmd`) fails after the
@@ -147,6 +161,10 @@ HEAD or a same-OID branch switch NEVER satisfies a fingerprint assertion.
 - **Resume**: `retry` → re-enter `deliver_pending` (or `triage_fix_pending`)
   with the retry recorded; the eval-retry budget is reset ONLY by this explicit
   human grant. `re_scope` → `plan_pending`. `abort` → `halted`.
+- **Operator note (charter authoring)**: `tooling.eval.cmd` must not collect
+  or depend on the QA allowlist directories — QA-written files must never be
+  able to influence an eval verdict (flow-governance §8, eval-collection
+  residual; the engine cannot prove what the eval command reads).
 
 #### 7. `qa_triage_deadlock`
 - **Trigger**: QA's next round re-raises (contests) a finding the deliverer

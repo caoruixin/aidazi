@@ -37,8 +37,12 @@ APIs (``wire(engine)``). The step sequence:
 4. spawn ``deliver`` (workspace_write; ``prompts.project_deliver_prompt``;
    skill grants arrive via the Cluster B spawn charter provider).
 5. **scope 闸** over pre_deliver_baseline..HEAD + the working tree
-   (``scope_guard.check_scope``): violation ⇒ ``scope_deviation`` checkpoint
-   BEFORE the eval gate (actions per flow-loop.md §4.3 #4).
+   (``scope_guard.check_scope``): violation ⇒ CLASSIFIED fire
+   (``fire_scope_checkpoint``, G2 P1-1) BEFORE the eval gate — a
+   protected-BASELINE hit (``scope_guard.redline_hits``) fires
+   ``forbidden_list_redline`` (revert/abort only, flow-loop.md §4.3 #5;
+   mixed hits: redline wins); charter-scope hits fire ``scope_deviation``
+   (actions per flow-loop.md §4.3 #4).
 6. **eval 门**: the engine deterministically runs charter ``tooling.eval.cmd``
    with the SAME CWD contract as the legacy driver (CWD = the per-gate
    artifacts dir; $EVAL_RUN_DIR = that dir; $EVAL_REPO_DIR = the work repo —
@@ -102,6 +106,27 @@ except ImportError:  # pragma: no cover - script execution (no package context)
         FlowHardFail, workspace_fingerprint, worktree_status)
 
 CHECKPOINT_SCOPE_DEVIATION = "scope_deviation"
+CHECKPOINT_FORBIDDEN_LIST_REDLINE = "forbidden_list_redline"
+
+#: scope_deviation remedies (G2 P2-4): extend_scope is bound in the decision
+#: schema but v1 registers NO applier — the engine refuses it fail-closed
+#: before journaling, so the checkpoint must not advertise it as an option.
+_SCOPE_DEVIATION_OPTIONS_MD = (
+    "- revert_and_resume (target fingerprint; effect-journaled revert)\n"
+    "- abort (rationale)\n"
+    "\n"
+    "(extend_scope is schema-bound but NOT ingestible in v1 — no registered "
+    "applier; the engine refuses it fail-closed before journaling. Widening "
+    "the envelope in v1 means revert or abort + re-plan.)")
+
+#: forbidden_list_redline remedies (flow-loop.md §4.3 #5): revert/abort ONLY —
+#: there is NO acceptance path for a Tier-0 protected-surface touch.
+_REDLINE_OPTIONS_MD = (
+    "- revert_and_resume (target fingerprint; effect-journaled revert)\n"
+    "- abort (rationale)\n"
+    "\n"
+    "(There is NO acceptance path for a Tier-0 protected-surface touch — "
+    "no extend/re-scope action exists at this checkpoint.)")
 
 #: Engine-effect kind for the deliver-entry PLAN audit commit (R3 P0-5).
 EFFECT_PLAN_AUDIT_COMMIT = "plan_audit_commit"
@@ -627,12 +652,13 @@ class DeliverStep:
                 "head": res.head_oid,
                 "touched": len(res.touched)})
             return None
-        return self._fire_scope_deviation(
+        return self.fire_scope_checkpoint(
             res,
             intro=("The mechanical scope guard found the deliver change set "
                    "touching the signed plan's do_not_touch globs and/or "
                    "protected surfaces (fired BEFORE the eval gate — "
-                   "flow-loop.md §4.3 #4)."))
+                   "flow-loop.md §4.3 #4/#5)."),
+            resume_state=STATE_DELIVER_PENDING)
 
     def _pre_epoch_scope_gate(self, dnt_compiled: list,
                               protected: Any) -> Optional[int]:
@@ -659,34 +685,61 @@ class DeliverStep:
                 "head": res.head_oid,
                 "touched": len(res.touched)})
             return None
-        return self._fire_scope_deviation(
+        return self.fire_scope_checkpoint(
             res,
             intro=("REFUSED to re-epoch the deliver envelope baseline: the "
                    "PRE-EPOCH committed delta (left behind by an earlier "
                    "deliver attempt that hard-failed BEFORE its scope gate) "
                    "touches do_not_touch globs and/or protected surfaces "
                    "under the live envelope. Protected surfaces are never "
-                   "epoch-relative (C-P1-1)."))
+                   "epoch-relative (C-P1-1)."),
+            resume_state=STATE_DELIVER_PENDING)
 
-    def _fire_scope_deviation(self, res: Any, *, intro: str) -> int:
+    def fire_scope_checkpoint(self, res: Any, *, intro: str,
+                              resume_state: str,
+                              phase: Optional[str] = None) -> int:
+        """Classify a failing scope-gate result and fire the RIGHT checkpoint
+        (G2 verification P1-1): a protected-BASELINE hit
+        (``scope_guard.redline_hits`` — quickfix mandatory surfaces ∪ flow
+        artifact surfaces) fires ``forbidden_list_redline`` with
+        revert_and_resume/abort ONLY (no acceptance path; on MIXED hits
+        redline wins — strictest); charter-scope hits (do_not_touch,
+        symlink/gitlink conservatism) fire ``scope_deviation``. Shared by the
+        deliver gates here and the Cluster D triage gates (qa_loop)."""
         eng = self.engine
+        redline = scope_guard.redline_hits(res)
+        if redline:
+            checkpoint_id = CHECKPOINT_FORBIDDEN_LIST_REDLINE
+            options_md = _REDLINE_OPTIONS_MD
+            intro = (
+                "TIER-0 REDLINE: the change set touches "
+                f"{len(redline)} protected-surface path(s) (quickfix "
+                "mandatory surfaces ∪ flow artifact surfaces). There is NO "
+                "acceptance path for these; any accompanying do_not_touch "
+                "hits are subsumed by this stricter checkpoint "
+                "(flow-loop.md §4.3 #5).\n\n" + intro)
+        else:
+            checkpoint_id = CHECKPOINT_SCOPE_DEVIATION
+            options_md = _SCOPE_DEVIATION_OPTIONS_MD
+        reason = (f"{checkpoint_id}"
+                  + (f" (triage {phase})" if phase else "")
+                  + f": {res.summary_line()}")
         path, _digest = eng._fire_checkpoint(
-            CHECKPOINT_SCOPE_DEVIATION,
+            checkpoint_id,
             context_md=intro + "\n\n" + res.render_md(),
-            options_md=("- revert_and_resume (target fingerprint; "
-                        "effect-journaled revert)\n"
-                        "- extend_scope (scope_delta + rationale; appends a "
-                        "signoff delta)\n"
-                        "- abort (rationale)"),
-            resume_state=STATE_DELIVER_PENDING,
-            reason=f"scope_deviation: {res.summary_line()}")
-        eng._audit("scope_deviation", {
+            options_md=options_md,
+            resume_state=resume_state,
+            reason=reason)
+        payload = {
             "baseline": res.baseline_oid,
             "head": res.head_oid,
             "do_not_touch_hits": res.do_not_touch_hits,
             "protected_hits": res.protected_hits,
             "special_changes": res.special_changes,
-            "checkpoint": os.path.relpath(path, eng.run_dir)})
+            "checkpoint": os.path.relpath(path, eng.run_dir)}
+        if phase:
+            payload["phase"] = f"triage-{phase}"
+        eng._audit(checkpoint_id, payload)
         eng._save_state()
         return EXIT_PAUSED
 
@@ -884,6 +937,7 @@ def wire(engine: FlowEngine) -> DeliverStep:
 
 __all__ = [
     "CHECKPOINT_SCOPE_DEVIATION",
+    "CHECKPOINT_FORBIDDEN_LIST_REDLINE",
     "EFFECT_PLAN_AUDIT_COMMIT",
     "PLAN_COMMIT_AUTHOR_NAME",
     "PLAN_COMMIT_AUTHOR_EMAIL",

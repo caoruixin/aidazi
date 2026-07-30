@@ -71,7 +71,7 @@ from orchestrator import e2e_stage  # noqa: E402  (pure hash helpers only)
 
 try:
     from . import allowlist, prompts, scope_guard, signoff  # noqa: E402
-    from .deliver import CHECKPOINT_SCOPE_DEVIATION, DeliverStep  # noqa: E402
+    from .deliver import DeliverStep  # noqa: E402
     from .engine import (  # noqa: E402
         EXIT_PAUSED, FlowEngine, compute_decision_digest, validate_against)
     from .ledger import (  # noqa: E402
@@ -90,7 +90,7 @@ except ImportError:  # pragma: no cover - script execution (no package context)
     import prompts  # noqa: E402
     import scope_guard  # noqa: E402
     import signoff  # noqa: E402
-    from deliver import CHECKPOINT_SCOPE_DEVIATION, DeliverStep  # noqa: E402
+    from deliver import DeliverStep  # noqa: E402
     from engine import (  # noqa: E402
         EXIT_PAUSED, FlowEngine, compute_decision_digest, validate_against)
     from ledger import (  # noqa: E402
@@ -1063,32 +1063,18 @@ class QALoop:
                     "head": res.head_oid,
                     "touched": len(res.touched)})
                 continue
-            path, _digest = eng._fire_checkpoint(
-                CHECKPOINT_SCOPE_DEVIATION,
-                context_md=(
+            # Classified fire (G2 P1-1, shared with the deliver gates):
+            # protected-baseline hits ⇒ forbidden_list_redline (revert/abort
+            # only); charter-scope hits ⇒ scope_deviation.
+            return self._deliver.fire_scope_checkpoint(
+                res,
+                intro=(
                     f"The mechanical scope guard found the TRIAGE change set "
                     f"({label} delta vs `{base.head_oid[:12]}`) touching the "
                     f"signed plan's do_not_touch globs and/or protected "
-                    f"surfaces (R2 P0-3: every triage change is gated).\n\n"
-                    + res.render_md()),
-                options_md=("- revert_and_resume (target fingerprint; "
-                            "effect-journaled revert)\n"
-                            "- extend_scope (scope_delta + rationale; "
-                            "appends a signoff delta)\n"
-                            "- abort (rationale)"),
+                    f"surfaces (R2 P0-3: every triage change is gated)."),
                 resume_state=STATE_TRIAGE_FIX_PENDING,
-                reason=f"scope_deviation (triage {label}): "
-                       f"{res.summary_line()}")
-            eng._audit("scope_deviation", {
-                "phase": f"triage-{label}",
-                "baseline": res.baseline_oid,
-                "head": res.head_oid,
-                "do_not_touch_hits": res.do_not_touch_hits,
-                "protected_hits": res.protected_hits,
-                "special_changes": res.special_changes,
-                "checkpoint": os.path.relpath(path, eng.run_dir)})
-            eng._save_state()
-            return EXIT_PAUSED
+                phase=label)
         return None
 
     # ------------------------------------------------------------------ #

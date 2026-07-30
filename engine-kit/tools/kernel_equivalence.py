@@ -20,7 +20,8 @@ Checks (1-3,5 are errors; 4 is warnings):
   3. source-hash binding (manifest sha256 vs recomputed),
   4. enforcement-ref resolution (schema:/role-card: file existence;
      driver:/validator:/adapter:/campaign: symbol present in engine-kit code;
-     flow: dotted path whose LAST identifier resolves in engine-kit/flow/ ONLY),
+     flow: dotted path whose LAST identifier must have a DEF-SITE in
+     engine-kit/flow/ ONLY),
   5. source-coverage audit against REQUIRED_ANCHORS.
 """
 from __future__ import annotations
@@ -64,9 +65,12 @@ ENFORCEMENT_RE = re.compile(
 GREP_PREFIXES = ("driver:", "validator:", "adapter:", "campaign:")
 # `flow:` refs are DOTTED paths into the flow engine (module[.Class].symbol,
 # e.g. flow:deliver.DeliverStep._pre_epoch_scope_gate). The LAST identifier is
-# the grep target, resolved ONLY against engine-kit/flow/ — a symbol that lives
-# elsewhere in engine-kit does NOT satisfy a flow: ref (routing is part of the
-# grammar, so a stale/moved flow symbol surfaces instead of resolving by luck).
+# the resolution target, requiring a DEF-SITE (``def <sym>(``) in
+# engine-kit/flow/ ONLY — in BOTH layers (the check-4 warning layer here and
+# the hard `_enforcement_resolves` gate), which is STRICTER than the legacy
+# grep prefixes' warning layer (bare substring). A symbol that lives elsewhere
+# in engine-kit does NOT satisfy a flow: ref (routing is part of the grammar,
+# so a stale/moved flow symbol surfaces instead of resolving by luck).
 FLOW_PREFIX = "flow:"
 _FLOW_REF_RE = re.compile(r"^[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*$")
 _IDENT_RE = re.compile(r"[A-Za-z_]\w*")
@@ -123,7 +127,7 @@ EXPECTED_MIN_ROWS = {
     "05-delivery-loop.yaml": 80,
     "06-role-cards-dev-review.yaml": 105,
     "07-role-cards-acc-del-res.yaml": 140,
-    "08-flow-governance.yaml": 45,
+    "08-flow-governance.yaml": 46,
 }
 
 # Engine-kit subtrees / suffixes skipped when building the symbol-resolution corpus.
@@ -328,7 +332,11 @@ def check(repo_root=REPO_ROOT_DEFAULT) -> dict:
                 continue
             if flow_corpus is None:
                 flow_corpus = _build_corpus(engine_kit_dir / "flow", inv_dir)
-            if sym not in flow_corpus:
+            # Def-site rigor in this layer too (unified with
+            # _enforcement_resolves; stricter than the legacy prefixes' bare
+            # substring): a call-site or comment mention never resolves.
+            if not re.search(r"\bdef\s+" + re.escape(sym) + r"\s*\(",
+                             flow_corpus):
                 warnings.append(f"unresolved enforcement ref {ce} for {rid}")
         elif ce.startswith("schema:"):
             ref = ce.split(":", 1)[1]
@@ -513,8 +521,9 @@ def _enforcement_resolves(ce: str, repo_root: Path, _cache: dict) -> bool:
     if ce.startswith("role-card:"):
         return (repo_root / ce.split(":", 1)[1]).exists()
     if ce.startswith(FLOW_PREFIX):
-        # Same def-site rigor as the legacy grep prefixes, routed into the flow
-        # engine ONLY (the flow: grammar's routing is part of the resolution).
+        # Def-site rigor, routed into the flow engine ONLY (the flow: grammar's
+        # routing is part of the resolution) — the SAME rule check-4 applies to
+        # flow: refs, and the same def-site bar the legacy prefixes get HERE.
         sym = _flow_symbol(ce.split(":", 1)[1])
         if not sym:
             return False

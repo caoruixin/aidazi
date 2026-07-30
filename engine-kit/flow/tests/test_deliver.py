@@ -29,8 +29,9 @@ from adapters import AdapterError, MockAdapter  # noqa: E402
 from flow import deliver as flow_deliver  # noqa: E402
 from flow import plan_loop, scope_guard, signoff  # noqa: E402
 from flow.deliver import (  # noqa: E402
-    CHECKPOINT_SCOPE_DEVIATION, EFFECT_PLAN_AUDIT_COMMIT,
-    PLAN_COMMIT_AUTHOR_NAME, PLAN_COMMIT_SUBJECT_PREFIX, DeliverStep)
+    CHECKPOINT_FORBIDDEN_LIST_REDLINE, CHECKPOINT_SCOPE_DEVIATION,
+    EFFECT_PLAN_AUDIT_COMMIT, PLAN_COMMIT_AUTHOR_NAME,
+    PLAN_COMMIT_SUBJECT_PREFIX, DeliverStep)
 from flow.engine import (  # noqa: E402
     CHECKPOINT_DELIVER_GATE_HARD_FAIL, CHECKPOINT_INFLIGHT_RECOVERY,
     EXIT_ENDED, EXIT_PAUSED, FlowEngine)
@@ -114,6 +115,20 @@ class ScopeGuardUnitTests(ScopeGuardTestBase):
         self.assertEqual(res.protected_hits,
                          [{"path": "governance/evil.md",
                            "surface": "governance"}])
+
+    def test_redline_hits_classifies_protected_baseline(self):
+        # G2 P1-1: a protected-BASELINE hit is redline territory…
+        self.commit_file("governance/evil.md")
+        self.assertEqual(scope_guard.redline_hits(self.check()),
+                         [{"path": "governance/evil.md",
+                           "surface": "governance"}])
+
+    def test_redline_hits_empty_for_charter_scope_only(self):
+        # …while a charter-scope (do_not_touch) hit alone is NOT.
+        self.commit_file("src/legacy/old.py")
+        res = self.check()
+        self.assertFalse(res.ok)
+        self.assertEqual(scope_guard.redline_hits(res), [])
 
     def test_flow_artifact_surfaces_are_protected(self):
         self.commit_file("docs/plans/other-flow/PLAN.md")
@@ -477,17 +492,150 @@ class ScopeGateRuntimeTests(DeliverTestBase):
                          [{"path": "src/legacy/old.py",
                            "glob": "src/legacy/**"}])
 
-    def test_protected_surface_hit_fires_scope_deviation(self):
+    def test_scope_deviation_body_does_not_advertise_extend_scope(self):
+        # G2 P2-4: extend_scope has NO registered applier in v1 — the
+        # checkpoint must not advertise a dead option.
+        eng = self.signed_engine({
+            ("deliver", 0): self.deliver_ok(
+                {"src/legacy/old.py": "touched\n"})})
+        self.assertEqual(eng.run(resume=True), EXIT_PAUSED)
+        halt = eng.state.halt
+        self.assertEqual(halt["checkpoint_id"], CHECKPOINT_SCOPE_DEVIATION)
+        cp = os.path.join(self.run_dir, halt["checkpoint_path"])
+        with open(cp, encoding="utf-8") as fh:
+            body = fh.read()
+        self.assertNotIn("- extend_scope", body)
+        self.assertIn("NOT ingestible in v1", body)
+
+    def test_extend_scope_decision_refused_fail_closed_nothing_journaled(self):
+        # G2 P2-4: a schema-valid extend_scope decision is refused BEFORE
+        # journaling (no applier registered); the pause stays live.
+        eng = self.signed_engine({
+            ("deliver", 0): self.deliver_ok(
+                {"src/legacy/old.py": "touched\n"})})
+        self.assertEqual(eng.run(resume=True), EXIT_PAUSED)
+        dp = os.path.join(self.tmp, "d-extend.json")
+        decision = write_decision(
+            dp, FLOW_ID, eng.state.halt, "extend_scope",
+            action_fields={
+                "scope_delta": {"do_not_touch_remove": ["src/legacy/**"]},
+                "rationale": "widen the envelope"})
+        journal_before = len(eng.state.decision_journal)
+        with self.assertRaises(FlowHardFail) as ctx:
+            eng.ingest_decision(dp)
+        self.assertIn("no registered applier", ctx.exception.reason)
+        # Refused BEFORE journaling: nothing new journaled, the pause lives.
+        self.assertEqual(len(eng.state.decision_journal), journal_before)
+        self.assertNotIn(decision["decision_digest"],
+                         [e.decision_digest
+                          for e in eng.state.decision_journal])
+        self.assertEqual(eng.state.halt["checkpoint_id"],
+                         CHECKPOINT_SCOPE_DEVIATION)
+
+
+class RedlineRoutingTests(DeliverTestBase):
+    """G2 verification P1-1: the scope-gate hit CLASSIFICATION — a
+    protected-BASELINE (Tier-0) hit fires forbidden_list_redline
+    (revert_and_resume/abort ONLY, no extension path; mixed hits: redline
+    wins); charter-scope hits keep firing scope_deviation. Plus the redline
+    revert remedy end-to-end (consume → real git revert → resume)."""
+
+    def test_protected_surface_hit_fires_forbidden_list_redline(self):
         eng = self.signed_engine({
             ("deliver", 0): self.deliver_ok(
                 {"governance/evil.md": "rewrite the constitution\n"})})
         rc = eng.run(resume=True)
         self.assertEqual(rc, EXIT_PAUSED)
-        self.assertEqual(eng.state.halt["checkpoint_id"],
-                         CHECKPOINT_SCOPE_DEVIATION)
-        ev = self.audit_events("scope_deviation")
+        halt = eng.state.halt
+        self.assertEqual(halt["checkpoint_id"],
+                         CHECKPOINT_FORBIDDEN_LIST_REDLINE)
+        self.assertEqual(halt["halt_resume_state"], STATE_DELIVER_PENDING)
+        # Routed AS redline: no scope_deviation event fired.
+        self.assertEqual(self.audit_events("scope_deviation"), [])
+        ev = self.audit_events("forbidden_list_redline")
         self.assertIn({"path": "governance/evil.md", "surface": "governance"},
                       ev[0]["payload"]["protected_hits"])
+        # Fired BEFORE the eval gate.
+        self.assertEqual(self.audit_events("flow_eval_run"), [])
+        # The body offers revert/abort ONLY — no extension/acceptance path.
+        cp = os.path.join(self.run_dir, halt["checkpoint_path"])
+        with open(cp, encoding="utf-8") as fh:
+            body = fh.read()
+        self.assertIn("TIER-0 REDLINE", body)
+        self.assertIn("NO acceptance path", body)
+        self.assertIn("- revert_and_resume", body)
+        self.assertIn("- abort", body)
+        self.assertNotIn("- extend_scope", body)
+        self.assertNotIn("- re_scope", body)
+
+    def test_mixed_hits_route_to_redline_strictest_wins(self):
+        eng = self.signed_engine({
+            ("deliver", 0): self.deliver_ok(
+                {"src/legacy/old.py": "charter-scope hit\n",
+                 "governance/evil.md": "tier-0 hit\n"})})
+        self.assertEqual(eng.run(resume=True), EXIT_PAUSED)
+        self.assertEqual(eng.state.halt["checkpoint_id"],
+                         CHECKPOINT_FORBIDDEN_LIST_REDLINE)
+        payload = self.audit_events("forbidden_list_redline")[0]["payload"]
+        # BOTH hit families are recorded on the one (stricter) checkpoint.
+        self.assertEqual(payload["do_not_touch_hits"],
+                         [{"path": "src/legacy/old.py",
+                           "glob": "src/legacy/**"}])
+        self.assertIn({"path": "governance/evil.md", "surface": "governance"},
+                      payload["protected_hits"])
+
+    def test_do_not_touch_hit_still_fires_scope_deviation_boundary(self):
+        # The classification BOUNDARY: a charter-scope hit alone must NOT
+        # escalate to redline.
+        eng = self.signed_engine({
+            ("deliver", 0): self.deliver_ok(
+                {"src/legacy/old.py": "touched\n"})})
+        self.assertEqual(eng.run(resume=True), EXIT_PAUSED)
+        self.assertEqual(eng.state.halt["checkpoint_id"],
+                         CHECKPOINT_SCOPE_DEVIATION)
+        self.assertEqual(self.audit_events("forbidden_list_redline"), [])
+
+    def test_redline_revert_and_resume_restores_and_resumes(self):
+        from flow import qa_loop as flow_qa
+        table = dict(one_round_canned())
+        table[("deliver", 0)] = self.deliver_ok(
+            {"governance/evil.md": "tier-0\n"})
+        eng = self.engine(canned=table)
+        flow_qa.wire(eng)  # registers the REAL revert executor + validator
+        self.assertEqual(eng.run(), EXIT_PAUSED)
+        dp = os.path.join(self.tmp, "d-proceed.json")
+        write_decision(dp, FLOW_ID, eng.state.halt, "proceed")
+        eng.ingest_decision(dp)
+        self.assertEqual(eng.run(resume=True), EXIT_PAUSED)
+        signoff.sign_plan(eng, signer="tester")
+        self.assertEqual(eng.run(resume=True), EXIT_PAUSED)
+        halt = eng.state.halt
+        self.assertEqual(halt["checkpoint_id"],
+                         CHECKPOINT_FORBIDDEN_LIST_REDLINE)
+        # Human decides revert to the clean signed-plan epoch.
+        target = eng.state.pre_deliver_baseline
+        self.decide(eng, "revert_and_resume", "d-revert",
+                    action_fields={"target_fingerprint": target.to_dict()})
+        # The real git revert executed (effect-journaled) and the flow
+        # resumed at the dispatching state.
+        self.assertEqual(eng.state.state, STATE_DELIVER_PENDING)
+        self.assertIsNone(eng.state.halt)
+        self.assertEqual(git(self.repo, "rev-parse", "HEAD").strip(),
+                         target.head_oid)
+        self.assertFalse(os.path.exists(
+            os.path.join(self.repo, "governance", "evil.md")))
+        self.assertTrue(self.audit_events("revert_executed"))
+        self.assertEqual(self.audit_events("scope_deviation"), [])
+
+    def test_abort_at_redline_ends_the_flow(self):
+        eng = self.signed_engine({
+            ("deliver", 0): self.deliver_ok(
+                {"governance/evil.md": "tier-0\n"})})
+        self.assertEqual(eng.run(resume=True), EXIT_PAUSED)
+        self.assertEqual(eng.state.halt["checkpoint_id"],
+                         CHECKPOINT_FORBIDDEN_LIST_REDLINE)
+        self.decide(eng, "abort", "d-abort")
+        self.assertEqual(eng.run(resume=True), EXIT_ENDED)
 
     def test_uncommitted_out_of_envelope_write_is_caught(self):
         # The guard covers the WORKING TREE too — an uncommitted do_not_touch
@@ -806,20 +954,25 @@ class EpochEscapeRegressionTests(DeliverTestBase):
         self.assertEqual(eng.state.halt["checkpoint_id"], "plan_signoff")
         signoff.sign_plan(eng, signer="tester")
 
-        # 3. the next deliver entry REFUSES to re-epoch: scope_deviation on
-        #    the never-gated protected commit — no second deliver spawn, no
-        #    qa_pending (the probe shipped with ZERO scope_deviation events).
+        # 3. the next deliver entry REFUSES to re-epoch: the never-gated
+        #    PROTECTED commit is a Tier-0 hit, so the pre-epoch gate fires
+        #    forbidden_list_redline (G2 P1-1 classification) — no second
+        #    deliver spawn, no qa_pending (the probe shipped with ZERO
+        #    scope events).
         rc = eng.run(resume=True)
         self.assertEqual(rc, EXIT_PAUSED)
         halt = eng.state.halt
-        self.assertEqual(halt["checkpoint_id"], CHECKPOINT_SCOPE_DEVIATION)
+        self.assertEqual(halt["checkpoint_id"],
+                         CHECKPOINT_FORBIDDEN_LIST_REDLINE)
         self.assertEqual(halt["halt_resume_state"], STATE_DELIVER_PENDING)
         with open(os.path.join(self.run_dir, halt["checkpoint_path"]),
                   encoding="utf-8") as fh:
             body = fh.read()
         self.assertIn("REFUSED to re-epoch", body)
+        self.assertIn("TIER-0 REDLINE", body)
         self.assertIn("governance/evil.md", body)
-        ev = self.audit_events("scope_deviation")
+        self.assertEqual(self.audit_events("scope_deviation"), [])
+        ev = self.audit_events("forbidden_list_redline")
         self.assertEqual(len(ev), 1)
         self.assertIn({"path": "governance/evil.md", "surface": "governance"},
                       ev[0]["payload"]["protected_hits"])
