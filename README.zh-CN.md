@@ -116,6 +116,23 @@ flowchart TB
     SB --> CL
 ```
 
+### 2.2b Flow 模式(实验性)
+
+**Flow 模式**是 charter 显式 **opt-in 的替代链**(`orchestration_mode: flow`),面向单个 coding-agent 会话已能实现整份计划的时代:**4 角色 + 2 个人签关口**,不做 milestone/sub-sprint 拆分。它把一个手工验证过的工作流产品化(同样的循环手工编排已稳定交付 10+ 个 feature):人类过去每轮重贴的 400-1100 行轮次状态,现在由引擎接管。
+
+```mermaid
+flowchart LR
+    P["Flow Plan Agent<br/>(起草整份计划)"] <-->|"循环至 PASS"| PR["Flow Plan-Review Agent<br/>(对抗式评审,异模型)"]
+    PR --> G1["👤 关口 1:计划签署<br/>(--sign-plan)"]
+    G1 --> D["Flow Deliver Agent (Implementer)<br/>(一次性实现整份签署计划)"]
+    D <-->|"QA 循环 ≤ 3 轮<br/>(triage + 修复)"| QA["Flow QA Agent<br/>(独立验证,异模型)"]
+    QA --> G2["👤 关口 2:交付签署<br/>(--sign-ship)"]
+```
+
+- **何时选 flow、何时选 5 角色链**:flow 适合**单一连贯信封**——一个强 agent 能在一个长会话里按一份评审过的计划整体实现,而你要的是计划级(而非 milestone 级)的人类控制。多 milestone 项目、长程 roadmap、campaign 自动化、或以 sub-sprint 节奏和逐 milestone Acceptance 为要点的场景,请继续用 5 角色 delivery/campaign 链。两条链绝不混用:legacy 入口拒绝 flow charter,反之亦然。
+- **Opt-in 与实验性定位**:不写 `orchestration_mode: flow` 时一切不变——逐字节一致。flow 的治理独立于宪法之外(`governance/flow-governance.md`,experimental;5 角色链仍是 v4 宪法唯一 universal 链;并入宪法是未来的 v5-major 事件)。流程文档:`process/flow-loop.md`;引擎:`engine-kit/flow/`;首跑指南:[`FLOW-FIRST-RUN.md`](FLOW-FIRST-RUN.md)。
+- **哪些是硬的**:两个阻塞式人签关口;独立判官(harness 与 model 双异,validator 强制);对签署计划 `do_not_touch` + 保护面的机械 scope 闸;QA 逐轮写允许清单闸;引擎侧派生(绝不采信自报)的 blocking 计数;hash 链审计脊柱。
+
 ### 2.3 支撑组件
 
 - **Control Plane(控制面)** —— 新 Coding Agent 默认落入的会话:一个位于角色链**之前**的轻量自然语言指令面(不是第六个角色)。它把请求归入某个路由类别、记下一条 schema-valid 的 intent,再派发或恢复正确的角色 / runner。它**从不**替产物签字、写裁决,也从不绕过 checkpoint。

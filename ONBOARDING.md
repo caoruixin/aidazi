@@ -75,6 +75,14 @@ guide and follows it** — it does not paraphrase it here. This wizard's only ad
 value is sequencing, idempotency, non-destructiveness, audit, and
 recommend-then-confirm.
 
+> **Flow mode (experimental) is NOT wired into this wizard.** This wizard
+> installs the 5-role delivery chain. The experimental 4-role flow chain
+> (`orchestration_mode: flow` — plan → plan-review → human plan signoff →
+> deliver → QA loop → human ship signoff) is charter-opt-in only: author its
+> charter **manually** from `templates/flow/mission-charter.flow.yaml` and
+> follow `FLOW-FIRST-RUN.md`. `adopter_init` support is deliberately deferred
+> until flow is validated; nothing here changes for adopters who don't opt in.
+
 ---
 
 ## The four properties (and how each is honored)

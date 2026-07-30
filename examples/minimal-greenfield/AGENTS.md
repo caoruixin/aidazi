@@ -52,6 +52,8 @@ forbid:
   - aidazi/role-cards/**
   - aidazi/process/delivery-loop.md
   - aidazi/process/campaign-loop.md
+  - aidazi/process/flow-loop.md
+  - aidazi/governance/flow-governance.md
   - docs/action_bank.md
   - docs/handoff.md
   - docs/10-handoff.md

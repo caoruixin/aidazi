@@ -33,15 +33,15 @@ entries:
   task_kind: null
   total_bytes: 110625
 - by_purpose:
-    briefing: 90525
+    briefing: 91766
     governance: 66063
     role_card: 22038
-  est_tokens: 44656
+  est_tokens: 44966
   files:
     governance/authoring-kernel.md: 12328
     governance/constitution-core.md: 29141
     governance/context_briefing.md: 24594
-    process/artifact-taxonomy.md: 12781
+    process/artifact-taxonomy.md: 14022
     process/common-detours-and-warnings-typeA.md: 9370
     process/milestone-framework.md: 9672
     process/post-deployment-iteration.md: 13623
@@ -55,7 +55,7 @@ entries:
   key: deliver
   role: deliver
   task_kind: null
-  total_bytes: 178626
+  total_bytes: 179867
 - by_purpose:
     briefing: 8923
     governance: 66063

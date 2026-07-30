@@ -44,7 +44,7 @@ Field 8 is NEW in v4 (csagent drift evidence: handoff §0 cells grew to multi-th
 |---|---|---|---|---|
 | `governance/` | Framework maintainer | always-load (kernels) + on-demand (canonical) | fold-back sub-sprint | always-load: constitution-core + authoring-kernel + context_briefing; full canonical (constitution + doc_governance) on-demand |
 | `process/` | Framework maintainer | on-demand | fold-back sub-sprint | One file per Δ + promoted-from-csagent |
-| `role-cards/` | Framework maintainer | by-role | fold-back sub-sprint | 5 agent role cards |
+| `role-cards/` | Framework maintainer | by-role | fold-back sub-sprint | 5 delivery-chain role cards + 4 flow-mode cards (`role-cards/flow/`, experimental) |
 | `templates/` | Framework maintainer | by-role | fold-back sub-sprint | Adopter copies + instantiates |
 | `docs/` (application-guide) | Framework maintainer | on-demand | fold-back sub-sprint | Adopter-facing guides |
 | `schemas/` | Framework maintainer | (referenced) | fold-back sub-sprint | JSON schemas; tooling consumes |
@@ -78,6 +78,9 @@ Field 8 is NEW in v4 (csagent drift evidence: handoff §0 cells grew to multi-th
 | `docs/milestone_objective.md` | Deliver Agent | live (per milestone) | per milestone close |
 | `docs/checkpoints/*.md` | Orchestrator emits; Customer writes decision | intermediate | one per event |
 | `eval/bad_cases/<id>.yaml` | Joint Deliver + human (closure_criterion) | live | sweep per milestone |
+| `docs/plans/<flow_id>/PLAN.md` (+ `PLAN.vN.md`) | FLOW ENGINE materializes; human signs (`--sign-plan`); frozen until flow end | by-role (flow) | frozen at signoff; optional post-ship `docs:` backfill |
+| `docs/plans/<flow_id>/RESULTS.md` | FLOW ENGINE (deterministic regeneration) | by-role (flow) | regenerated at the ship gate |
+| `.orchestrator/flow/<flow_id>/**` (state/ledger/signoff/checkpoints/eval/QA report dirs) | FLOW ENGINE (machine-owned; humans author decision files only) | on-demand | per flow run; gitignored |
 | `eval/bad_cases/_manifest.md` | Deliver Agent | on-demand | per milestone close |
 
 ## §4 Size targets (suggested per Constitution §7.0)

@@ -132,6 +132,26 @@ The 14 framework/document artifacts shape `process/doc-responsibility-matrix.md`
 - **Lifecycle**: `live`; reviewed per milestone close.
 - **Required when**: adopter overrides any framework default.
 
+### §1.15 Flow-mode artifacts (experimental — charter opt-in `orchestration_mode: flow`)
+
+Delivery-chain artifacts §1.1-§1.14 do NOT apply inside a flow run; flow mode
+has its own artifact set (authorship boundaries: `process/flow-loop.md` §3):
+
+- **Paths**: `docs/plans/<flow_id>/PLAN.md` (+ `PLAN.vN.md` history; +
+  `RESULTS.md` ship summary) and the machine-owned run home
+  `.orchestrator/flow/<flow_id>/**` (requirement snapshot, state, round
+  ledger, signoff + delta chain, checkpoints + consumed decisions,
+  transcripts + hash-chained audit, eval evidence, per-round QA report dirs).
+- **Producer**: the FLOW ENGINE writes every flow artifact; the only
+  role-authored surfaces are functional code + fix commits (Flow Deliver
+  Agent (Implementer)) and QA's allowlisted writes + report dirs (Flow QA
+  Agent). Humans author checkpoint DECISION files and the two signing acts.
+- **Consumer**: flow roles via engine-projected prompts; the human at the two
+  gates (PLAN at gate 1, RESULTS + diff at gate 2).
+- **Lifecycle**: PLAN frozen at signoff until flow end (one optional
+  post-ship `docs:` backfill); the run home is per-run evidence, gitignored;
+  the flow artifact surfaces are PROTECTED against both mutating roles.
+
 ## §2 Per-role read-list (updated for 5-role)
 
 | Role | Reads (at activation) |
