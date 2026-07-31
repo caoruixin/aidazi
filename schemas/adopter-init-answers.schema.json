@@ -2,15 +2,59 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "$id": "https://aidazi/schemas/adopter-init-answers.schema.json",
   "title": "adopter_init answers",
-  "description": "Phase-5 (design §7.1). The genuine-human-choice inputs to engine-kit/tools/adopter_init.py. This is the tool's OWN input contract; it adds NO runtime-path schema surface. Credentials are named-only (endpoint_env / api_key_env hold env-var NAMES, never secret values).",
+  "description": "Phase-5 (design §7.1) + flow wiring. The genuine-human-choice inputs to engine-kit/tools/adopter_init.py. This is the tool's OWN input contract; it adds NO runtime-path schema surface. Credentials are named-only (endpoint_env / api_key_env hold env-var NAMES, never secret values). Mode split: the root if-branch carries required:[orchestration_mode] (the required-key discriminator — a mode-less file can NEVER enter the flow branch); flow answers require `flow` and forbid llm_roles/autonomy; delivery/absent answers require the EXACT legacy shape and forbid `flow` (a legacy-shaped file carrying `flow` without the discriminator is REFUSED, never a silent delivery scaffold).",
   "type": "object",
   "additionalProperties": false,
-  "required": ["adopter_name", "track", "intent_contract", "autonomy", "llm_roles", "eval"],
+  "required": ["adopter_name", "track", "intent_contract", "eval"],
+  "if": {
+    "required": ["orchestration_mode"],
+    "properties": {"orchestration_mode": {"const": "flow"}}
+  },
+  "then": {
+    "required": ["flow"],
+    "not": {"anyOf": [{"required": ["llm_roles"]}, {"required": ["autonomy"]}]}
+  },
+  "else": {
+    "required": ["llm_roles", "autonomy"],
+    "not": {"required": ["flow"]}
+  },
   "properties": {
     "adopter_name": {"type": "string", "minLength": 1, "description": "kebab-case adopter/project name; fills AGENTS.md §1 + charter mission."},
     "track": {"type": "string", "enum": ["type_a", "type_b", "type_c", "type_a_b_hybrid"]},
     "greenfield": {"type": "boolean", "default": true},
     "mission_id": {"type": "string", "minLength": 1, "description": "OPTIONAL first-milestone id (default 'M1')."},
+    "orchestration_mode": {"type": "string", "enum": ["delivery", "flow"], "description": "Absent = delivery (today's behavior byte-identical). 'flow' scaffolds the 4-role flow chain from templates/flow/mission-charter.flow.yaml."},
+    "flow": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["author", "judge", "qa", "budget"],
+      "properties": {
+        "author": {"$ref": "#/$defs/llm_role"},
+        "judge": {"$ref": "#/$defs/llm_role"},
+        "qa": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["write_allowlist", "do_not_touch"],
+          "properties": {
+            "write_allowlist": {"type": "array", "items": {"type": "string", "minLength": 1}, "minItems": 1, "description": "Globs QA MAY write under; must be disjoint from do_not_touch and outside the eval-collection root (flow-governance §8)."},
+            "do_not_touch": {"type": "array", "items": {"type": "string", "minLength": 1}, "minItems": 1, "description": "The charter's DECLARED functional-code protected surface (e.g. src/**)."}
+          }
+        },
+        "deliver_tools": {"type": "array", "items": {"type": "string", "minLength": 1}, "minItems": 1, "description": "OPTIONAL tooling.deliver.tools override (default: Bash, Read, Edit, Write, Glob, Grep)."},
+        "qa_tools": {"type": "array", "items": {"type": "string", "minLength": 1}, "minItems": 1, "description": "OPTIONAL tooling.qa.tools override (default applied ONLY when the judge harness is claude_code)."},
+        "budget": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["max_fix_rounds_total", "max_wall_clock_minutes"],
+          "properties": {
+            "max_fix_rounds_total": {"type": "integer", "minimum": 0},
+            "max_wall_clock_minutes": {"type": "integer", "minimum": 1},
+            "max_api_usd": {"type": "number", "minimum": 0}
+          }
+        },
+        "autonomy_level": {"type": "string", "enum": ["human_in_the_loop", "human_on_the_loop", "fully_autonomous_within_budget"], "description": "OPTIONAL (default human_in_the_loop — the flow template's value)."}
+      }
+    },
     "intent_contract": {
       "type": "object",
       "additionalProperties": false,

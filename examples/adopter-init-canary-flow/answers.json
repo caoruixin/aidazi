@@ -1,0 +1,31 @@
+{
+  "adopter_name": "acme-flow-widgets",
+  "track": "type_a",
+  "greenfield": true,
+  "mission_id": "FLOW-M1",
+  "orchestration_mode": "flow",
+  "intent_contract": {
+    "goal": "Add refund-eligibility explanations to the widget order API, per the reviewed plan.",
+    "standard": "Every eligibility decision cites the concrete governing policy rule; no unexplained denials.",
+    "proof_of_done": "A user submits an order id and receives an eligibility verdict naming the governing rule, verified by the QA agent against the signed plan.",
+    "confirmed_by_human": true,
+    "confirmed_at": "2026-07-31"
+  },
+  "flow": {
+    "author": {"harness": "claude_code", "provider": "anthropic", "model": "claude-opus-4-8", "capability_ref": "anthropic-opus-judge"},
+    "judge": {"harness": "codex", "provider": "openai", "model": "gpt-5.6-terra", "capability_ref": "openai-gpt56-terra-qa"},
+    "qa": {
+      "write_allowlist": ["qa-artifacts/**", "docs/qa-reports/**"],
+      "do_not_touch": ["src/**"]
+    },
+    "budget": {"max_fix_rounds_total": 6, "max_wall_clock_minutes": 480, "max_api_usd": 50}
+  },
+  "eval": {"cmd": "cd \"$EVAL_REPO_DIR\" && python -m pytest tests -q", "timeout_seconds": 600},
+  "research_brief": {
+    "title": "Widget refund eligibility (flow)",
+    "summary": "Determine refund eligibility for a widget order per the refund policy, explaining the governing rule. This brief seeds the flow requirement document.",
+    "confirmed_by_human": true,
+    "customer_signed": true,
+    "sign_off_date": "2026-07-31"
+  }
+}

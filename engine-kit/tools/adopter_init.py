@@ -27,6 +27,12 @@ CLI:
   Omit --answers for interactive prompts. --probe live is env-gated by
   AIDAZI_ADOPTER_INIT_LIVE_PROBE=1 (the only tier that makes a network call).
 
+Orchestration mode: answers may carry ``orchestration_mode: "flow"`` (interactive: the mode
+question, default delivery) to scaffold a FLOW-mode adopter — the 4-role chain charter built
+from ``templates/flow/mission-charter.flow.yaml`` (author binds tooling.plan+deliver, judge
+binds tooling.plan_review+qa; independence + writer tool grants preflighted fail-closed at
+answer time). Absent/``delivery`` keeps today's 5-role scaffold byte-identical.
+
 Brownfield contract (design §6.2): the tool is a BOOTSTRAP, not a migrator. On a non-empty dest
 (``--force``) it CREATES only the files that are absent and PRESERVES every existing adopter file
 byte-for-byte. It never rewrites governed/wiring/human content that is already present; if a kept
@@ -50,6 +56,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import shutil
 import sys
 from dataclasses import dataclass, field
@@ -108,18 +115,27 @@ class AdopterPlan:
     intent_confirmed: bool
     intent_confirmed_at: Optional[str]
     autonomy_level: str
-    subsprint_sequence: list
-    layers_allowed: list
-    modules_in_scope: list
-    explicitly_out_of_scope: list
+    # Legacy (delivery) fields — None on a flow plan; delivery construction unchanged.
+    subsprint_sequence: Optional[list]
+    layers_allowed: Optional[list]
+    modules_in_scope: Optional[list]
+    explicitly_out_of_scope: Optional[list]
     budget: dict
-    llm_roles: dict  # role -> LLMRole
+    llm_roles: Optional[dict]  # role -> LLMRole (delivery); None on a flow plan
     eval_cmd: str
     eval_timeout: int
     brief_title: str
     brief_summary: str
     brief_confirmed: bool
     brief_customer_signed: bool
+    # Flow-mode fields (orchestration_mode == "flow"); None/defaults on a delivery plan.
+    orchestration_mode: str = "delivery"
+    flow_author: Optional[LLMRole] = None       # binds tooling.plan AND tooling.deliver
+    flow_judge: Optional[LLMRole] = None        # binds tooling.plan_review AND tooling.qa
+    qa_write_allowlist: Optional[list] = None
+    qa_do_not_touch: Optional[list] = None
+    deliver_tools: Optional[list] = None        # resolved (default applied) at plan build
+    qa_tools: Optional[list] = None             # resolved; None = pop tooling.qa.tools
     raw: dict = field(default_factory=dict, repr=False)
 
 
@@ -128,7 +144,13 @@ def _answers_schema_path(framework_root: str) -> str:
 
 
 def load_answers(path: str, framework_root: str) -> AdopterPlan:
-    """Parse + schema-validate the answers JSON, returning an AdopterPlan (raises InitError)."""
+    """Parse + schema-validate the answers JSON, returning an AdopterPlan (raises InitError).
+
+    FLOW answers additionally run the full flow preflight here (in-memory charter validation
+    + the writer tool-grant check) so a doomed flow scaffold is REFUSED (exit 3) BEFORE any
+    write — the wizard's rejection text IS the validator's error text. Delivery answers keep
+    today's exact semantics (schema check only; charter problems surface at the exit gate as
+    rc 2) — [Codex R1-6]."""
     try:
         with open(path, "r", encoding="utf-8") as fh:
             data = json.load(fh)
@@ -136,12 +158,19 @@ def load_answers(path: str, framework_root: str) -> AdopterPlan:
         raise InitError(f"could not read answers file {path!r}: {exc}")
 
     _validate_answers_schema(data, framework_root)
+    if data.get("orchestration_mode") == "flow":
+        errs = _capability_preflight(data, framework_root)
+        if errs:
+            raise InitError("flow answers failed preflight:\n  - " + "\n  - ".join(errs))
     return _plan_from_data(data)
 
 
 def _plan_from_data(data: dict) -> AdopterPlan:
     """Construct an AdopterPlan from ALREADY-VALIDATED answers data (shared by the --answers
-    and interactive paths)."""
+    and interactive paths). Mode-dispatched: a `flow` answers dict builds a flow plan; the
+    delivery construction below is UNCHANGED."""
+    if data.get("orchestration_mode") == "flow":
+        return _plan_from_data_flow(data)
     ic = data["intent_contract"]
     scope = data["autonomy"]["approved_scope"]
     roles = {
@@ -177,6 +206,63 @@ def _plan_from_data(data: dict) -> AdopterPlan:
     )
 
 
+#: tooling.deliver.tools default (and tooling.qa.tools when the judge harness is claude_code):
+#: the flow template's writer grant — Bash included because a headless claude_code session
+#: auto-denies Bash without an explicit grant (the flow engine refuses such a spawn).
+_FLOW_WRITER_TOOLS_DEFAULT: tuple = ("Bash", "Read", "Edit", "Write", "Glob", "Grep")
+
+
+def _plan_from_data_flow(data: dict) -> AdopterPlan:
+    """Construct a FLOW AdopterPlan from ALREADY-VALIDATED flow answers. Tool grants are
+    resolved HERE (default applied) so both the answer-time preflight and the charter build
+    see the same effective lists; qa_tools stays None (⇒ pop) for a non-claude_code judge."""
+    ic = data["intent_contract"]
+    flow = data["flow"]
+
+    def _role(r: dict) -> LLMRole:
+        return LLMRole(
+            harness=r["harness"], provider=r["provider"], model=r["model"],
+            capability_ref=r.get("capability_ref"), endpoint=r.get("endpoint"),
+            endpoint_env=r.get("endpoint_env"), api_key_env=r.get("api_key_env"),
+        )
+
+    author, judge = _role(flow["author"]), _role(flow["judge"])
+    qa_tools = flow.get("qa_tools")
+    if qa_tools:
+        qa_tools = list(qa_tools)
+    elif judge.harness == "claude_code":
+        qa_tools = list(_FLOW_WRITER_TOOLS_DEFAULT)
+    else:
+        qa_tools = None
+    brief = data.get("research_brief") or {}
+    return AdopterPlan(
+        adopter_name=data["adopter_name"],
+        track=data["track"],
+        greenfield=data.get("greenfield", True),
+        mission_id=data.get("mission_id") or "M1",
+        intent_goal=ic["goal"], intent_standard=ic["standard"], intent_proof=ic["proof_of_done"],
+        intent_confirmed=bool(ic.get("confirmed_by_human", False)),
+        intent_confirmed_at=ic.get("confirmed_at"),
+        autonomy_level=flow.get("autonomy_level") or "human_in_the_loop",
+        subsprint_sequence=None, layers_allowed=None, modules_in_scope=None,
+        explicitly_out_of_scope=None,
+        budget=dict(flow["budget"]),
+        llm_roles=None,
+        eval_cmd=data["eval"]["cmd"], eval_timeout=int(data["eval"]["timeout_seconds"]),
+        brief_title=brief.get("title") or f"{data['adopter_name']} seed brief",
+        brief_summary=brief.get("summary") or ic["goal"],
+        brief_confirmed=bool(brief.get("confirmed_by_human", False)),
+        brief_customer_signed=bool(brief.get("customer_signed", False)),
+        orchestration_mode="flow",
+        flow_author=author, flow_judge=judge,
+        qa_write_allowlist=list(flow["qa"]["write_allowlist"]),
+        qa_do_not_touch=list(flow["qa"]["do_not_touch"]),
+        deliver_tools=list(flow.get("deliver_tools") or _FLOW_WRITER_TOOLS_DEFAULT),
+        qa_tools=qa_tools,
+        raw=data,
+    )
+
+
 def _validate_answers_schema(data: dict, framework_root: str) -> None:
     """Validate answers against schemas/adopter-init-answers.schema.json (fail-closed)."""
     schema_path = _answers_schema_path(framework_root)
@@ -199,6 +285,37 @@ def _validate_answers_schema(data: dict, framework_root: str) -> None:
 
 
 def _minimal_answers_check(data: dict) -> None:
+    """No-jsonschema fallback — MODE-AWARE so it fails closed on flow answers too (the
+    mode split's fail-closed shapes must not depend on the optional jsonschema dep)."""
+    if data.get("orchestration_mode") == "flow":
+        for key in ("adopter_name", "track", "intent_contract", "flow", "eval"):
+            if key not in data:
+                raise InitError(f"answers missing required key: {key!r}")
+        for key in ("llm_roles", "autonomy"):
+            if key in data:
+                raise InitError(f"flow answers must not carry legacy key {key!r}")
+        flow = data.get("flow") or {}
+        for role in ("author", "judge"):
+            r = flow.get(role)
+            if not isinstance(r, dict) or not all(k in r for k in ("harness", "provider", "model")):
+                raise InitError(f"flow.{role} must have harness/provider/model")
+            if r["harness"] == "headless" and not (r.get("api_key_env")
+                                                   and (r.get("endpoint") or r.get("endpoint_env"))):
+                raise InitError(f"headless flow.{role} requires api_key_env + endpoint/endpoint_env")
+        qa = flow.get("qa")
+        if not isinstance(qa, dict):
+            raise InitError("flow.qa must be an object with write_allowlist + do_not_touch")
+        for key in ("write_allowlist", "do_not_touch"):
+            if not isinstance(qa.get(key), list) or not qa.get(key):
+                raise InitError(f"flow.qa.{key} must be a non-empty array of globs")
+        if not isinstance(flow.get("budget"), dict):
+            raise InitError("flow.budget is required")
+        return
+    if "flow" in data:
+        # The required-key discriminator idiom: a legacy-shaped file carrying `flow` without
+        # orchestration_mode: "flow" is REFUSED — never a silent delivery scaffold.
+        raise InitError("answers carry a 'flow' object without orchestration_mode: 'flow'; "
+                        "refused (a mode-less file never scaffolds silently as delivery)")
     for key in ("adopter_name", "track", "intent_contract", "autonomy", "llm_roles", "eval"):
         if key not in data:
             raise InitError(f"answers missing required key: {key!r}")
@@ -214,23 +331,32 @@ def _minimal_answers_check(data: dict) -> None:
 # load_templates — the only reads for build_artifacts (keeps build_artifacts pure)
 # --------------------------------------------------------------------------- #
 def load_templates(framework_root: str) -> dict:
-    """Read the framework template files build_artifacts fills. Pure inputs thereafter."""
+    """Read the framework template files build_artifacts fills. Pure inputs thereafter.
+    BOTH mode templates are loaded regardless of mode so build_artifacts' signature and
+    purity are unchanged."""
     def _read(rel: str) -> str:
         with open(os.path.join(framework_root, rel), "r", encoding="utf-8") as fh:
             return fh.read()
 
-    return {"charter": _read(os.path.join("templates", "mission-charter.yaml"))}
+    return {"charter": _read(os.path.join("templates", "mission-charter.yaml")),
+            "flow_charter": _read(os.path.join("templates", "flow",
+                                               "mission-charter.flow.yaml"))}
 
 
 # --------------------------------------------------------------------------- #
 # build_artifacts — PURE (design §4.3). No I/O, no network. (plan, templates) -> {relpath: text}
 # --------------------------------------------------------------------------- #
 def build_artifacts(plan: AdopterPlan, templates: dict, probe_rows: Optional[list] = None) -> dict:
+    flow = plan.orchestration_mode == "flow"
     artifacts: dict = {}
-    artifacts["charter.yaml"] = _build_charter(plan, templates["charter"])
-    artifacts["AGENTS.md"] = _build_agents_md(plan)
+    if flow:
+        artifacts["charter.yaml"] = _build_flow_charter(plan, templates["flow_charter"])
+        artifacts["AGENTS.md"] = _build_agents_md_flow(plan)
+    else:
+        artifacts["charter.yaml"] = _build_charter(plan, templates["charter"])
+        artifacts["AGENTS.md"] = _build_agents_md(plan)
 
-    harnesses = {r.harness for r in plan.llm_roles.values()}
+    harnesses = _plan_harnesses(plan)
     if "claude_code" in harnesses:
         artifacts["CLAUDE.md"] = "@AGENTS.md\n"
     if "cursor" in harnesses:
@@ -252,7 +378,10 @@ def build_artifacts(plan: AdopterPlan, templates: dict, probe_rows: Optional[lis
     brief_name = f"RB-001-{_slug(plan.adopter_name)}.md"
     artifacts[os.path.join("docs", "research-briefs", brief_name)] = _build_seed_brief(plan)
 
-    artifacts["docs/requirements-ledger.json"] = _build_requirements_ledger(plan)
+    if not flow:
+        # The requirements ledger is a campaign/roadmap-class LEGACY artifact; flow's sole
+        # scope authority is the human-signed PLAN.md, so a flow adopter gets no ledger.
+        artifacts["docs/requirements-ledger.json"] = _build_requirements_ledger(plan)
     artifacts[".gitignore"] = _GITIGNORE
     # keep the runtime control/audit dirs in the tree
     artifacts[os.path.join(".orchestrator", "control", ".gitkeep")] = ""
@@ -322,7 +451,131 @@ def _build_charter(plan: AdopterPlan, template_text: str) -> str:
     return header + yaml.safe_dump(charter, sort_keys=False, allow_unicode=True, width=100)
 
 
+def _plan_harnesses(plan: AdopterPlan) -> set:
+    """The ONE mode-aware harness set — used by BOTH the CLAUDE.md/.cursor emission and
+    _build_adoption_state's root-harness pin, so the charter and adoption-state can never
+    declare disjoint harness sets (adopter_wiring_validator treats that as a blocking
+    contradiction)."""
+    if plan.orchestration_mode == "flow":
+        return {plan.flow_author.harness, plan.flow_judge.harness}
+    return {r.harness for r in plan.llm_roles.values()}
+
+
+def _bind_flow_role(cfg: dict, binding: LLMRole) -> None:
+    """Fill ONE flow tooling block from a binding — agent_kind mirrors harness; capability_ref
+    and the headless routing NAMES are set-or-POP exactly like the legacy [C2 B-2] idiom (a
+    changed binding must never inherit a stale template ref)."""
+    cfg["agent_kind"] = binding.harness
+    cfg["harness"] = binding.harness
+    cfg["provider"] = binding.provider
+    cfg["model"] = binding.model
+    if binding.capability_ref:
+        cfg["capability_ref"] = binding.capability_ref
+    else:
+        cfg.pop("capability_ref", None)
+    for key, val in (("endpoint", binding.endpoint), ("endpoint_env", binding.endpoint_env),
+                     ("api_key_env", binding.api_key_env)):
+        if val:
+            cfg[key] = val
+        else:
+            cfg.pop(key, None)
+
+
+def _build_flow_charter(plan: AdopterPlan, template_text: str) -> str:
+    """Flow charter: parse templates/flow/mission-charter.flow.yaml → bind author (plan +
+    deliver) and judge (plan_review + qa) → answers-driven qa/eval/budget → dump. The
+    template's PINNED/expert values are preserved verbatim: plan/plan_review sandbox
+    read_only + reasoning_effort, deliver/qa sandbox + timeout_seconds, qa.loop.max_rounds,
+    plan_review.nonconvergence_review_threshold, approved_scope.explicitly_out_of_scope,
+    auto_pass_rules.clean_pass_auto_advance false, mandatory_checkpoints_added []."""
+    charter = yaml.safe_load(template_text)
+    charter["mission"]["id"] = plan.mission_id
+    charter["mission"]["goal"] = plan.intent_goal
+    charter["autonomy"]["level"] = plan.autonomy_level
+
+    charter["budget"]["max_fix_rounds_total"] = plan.budget["max_fix_rounds_total"]
+    charter["budget"]["max_wall_clock_minutes"] = plan.budget["max_wall_clock_minutes"]
+    if "max_api_usd" in plan.budget:
+        charter["budget"]["max_api_usd"] = plan.budget["max_api_usd"]
+    else:
+        charter["budget"].pop("max_api_usd", None)
+
+    tooling = charter["tooling"]
+    _bind_flow_role(tooling["plan"], plan.flow_author)
+    _bind_flow_role(tooling["deliver"], plan.flow_author)
+    _bind_flow_role(tooling["plan_review"], plan.flow_judge)
+    _bind_flow_role(tooling["qa"], plan.flow_judge)
+
+    tooling["deliver"]["tools"] = list(plan.deliver_tools)
+    if plan.qa_tools:
+        tooling["qa"]["tools"] = list(plan.qa_tools)
+    else:
+        tooling["qa"].pop("tools", None)
+    tooling["qa"]["write_allowlist"] = list(plan.qa_write_allowlist)
+    tooling["qa"]["do_not_touch"] = list(plan.qa_do_not_touch)
+
+    tooling["eval"]["cmd"] = plan.eval_cmd
+    tooling["eval"]["timeout_seconds"] = plan.eval_timeout
+
+    # intent_contract (I3: confirmed flag from plan only; the engine never auto-confirms).
+    charter["intent_contract"] = {
+        "goal": plan.intent_goal,
+        "standard": plan.intent_standard,
+        "proof_of_done": plan.intent_proof,
+        "confirmed_by_human": plan.intent_confirmed,
+        "confirmed_at": plan.intent_confirmed_at,
+    }
+
+    header = (
+        f"# Mission charter for {plan.adopter_name} — generated by adopter_init.py "
+        f"(orchestration_mode: flow)\n"
+        f"# Schema: aidazi/schemas/mission-charter.schema.json (flow branch). Fill/tune values\n"
+        f"# as the project evolves; the 9 flow MANDATORY_CHECKPOINTS fire implicitly and MUST\n"
+        f"# NOT be bypassed (process/flow-loop.md §4.3).\n"
+    )
+    return header + yaml.safe_dump(charter, sort_keys=False, allow_unicode=True, width=100)
+
+
 # ---- AGENTS.md (modeled on examples/minimal-greenfield/AGENTS.md; aidazi/ mount) ---- #
+# The default Control Plane load directive — ONE constant shared by BOTH mode variants of
+# AGENTS.md so the block is BYTE-IDENTICAL across modes (the mode-blind
+# control_plane_validator validates exactly this block; its forbid list already covers the
+# flow docs).
+_CONTROL_PLANE_LOAD_BLOCK = """```control-plane-load
+allow:
+  - AGENTS.md
+  - .orchestrator/control/state.json
+  - .orchestrator/control/intents.jsonl
+  - .orchestrator/control/roadmap-state.json
+  - .orchestrator/control/roadmap-mutations.jsonl
+  - .orchestrator/control/checkpoints-index.json
+  - charter.yaml
+  - docs/current/adoption-state.md
+  - docs/current/agent_context_guide.md
+on_demand:
+  - aidazi/process/control-plane-routing.md
+  - aidazi/schemas/control-plane-intent.schema.json
+  - aidazi/schemas/control-plane-state.schema.json
+  - aidazi/schemas/roadmap-state.schema.json
+  - aidazi/schemas/roadmap-mutation.schema.json
+forbid:
+  - aidazi/role-cards/**
+  - aidazi/process/delivery-loop.md
+  - aidazi/process/campaign-loop.md
+  - aidazi/process/flow-loop.md
+  - aidazi/governance/flow-governance.md
+  - docs/action_bank.md
+  - docs/handoff.md
+  - docs/10-handoff.md
+  - docs/research-briefs/**
+  - docs/proposals/**
+  - docs/sprints/**
+  - .orchestrator/audit/**
+  - .runs/**
+  - eval/runs/**
+```"""
+
+
 def _build_agents_md(plan: AdopterPlan) -> str:
     return f"""# AGENTS.md — {plan.adopter_name} (aidazi consumer)
 
@@ -355,39 +608,7 @@ When the human has not explicitly activated a role, the session classifies the n
 request, records the interpreted intent, reads the small control state index, and dispatches or
 prepares the correct role/runner path. It is not a sixth role and does not sign role artifacts.
 
-```control-plane-load
-allow:
-  - AGENTS.md
-  - .orchestrator/control/state.json
-  - .orchestrator/control/intents.jsonl
-  - .orchestrator/control/roadmap-state.json
-  - .orchestrator/control/roadmap-mutations.jsonl
-  - .orchestrator/control/checkpoints-index.json
-  - charter.yaml
-  - docs/current/adoption-state.md
-  - docs/current/agent_context_guide.md
-on_demand:
-  - aidazi/process/control-plane-routing.md
-  - aidazi/schemas/control-plane-intent.schema.json
-  - aidazi/schemas/control-plane-state.schema.json
-  - aidazi/schemas/roadmap-state.schema.json
-  - aidazi/schemas/roadmap-mutation.schema.json
-forbid:
-  - aidazi/role-cards/**
-  - aidazi/process/delivery-loop.md
-  - aidazi/process/campaign-loop.md
-  - aidazi/process/flow-loop.md
-  - aidazi/governance/flow-governance.md
-  - docs/action_bank.md
-  - docs/handoff.md
-  - docs/10-handoff.md
-  - docs/research-briefs/**
-  - docs/proposals/**
-  - docs/sprints/**
-  - .orchestrator/audit/**
-  - .runs/**
-  - eval/runs/**
-```
+{_CONTROL_PLANE_LOAD_BLOCK}
 
 ## §3 Adopter-side state ledgers (load at cold-start)
 
@@ -406,6 +627,91 @@ role's harness/provider/model binding.
 
 This project uses the **Delivery Loop** (Concept 2). If an Auto Loop is added later it is named
 distinctly per §1.7-E.
+
+## §6 Adopter-specific overrides
+
+See `docs/current/adoption-state.md`. We diverge from nothing in the §1.7 hard set.
+
+## §7 Cold-start read order
+
+Default Control Plane: this file → `.orchestrator/control/state.json` if present →
+`docs/current/adoption-state.md` + `docs/current/agent_context_guide.md`.
+
+Explicit role session: this file → `aidazi/governance/constitution-core.md` →
+`aidazi/governance/authoring-kernel.md` → `aidazi/governance/context_briefing.md` →
+`docs/current/adoption-state.md` → the relevant role card (the always-load kernel trio; full
+`constitution.md` / `doc_governance.md` load on-demand per their triggers).
+
+---
+
+End of AGENTS.md.
+"""
+
+
+def _build_agents_md_flow(plan: AdopterPlan) -> str:
+    """FLOW-mode AGENTS.md sibling: §1 carries `orchestration_mode: flow` + the
+    machine-readable mode marker comment (absent marker = delivery); §4 is the flow 4-role
+    registry (distinct-naming rule, flow-governance §2); §5 names the Flow Loop distinctly
+    (§1.7-E). The control-plane-load block is the SHARED constant — byte-identical to the
+    delivery variant's."""
+    return f"""# AGENTS.md — {plan.adopter_name} (aidazi consumer)
+
+<!-- aidazi-orchestration-mode: flow -->
+
+Generated by `adopter_init.py`. A fresh coding-agent session reads this first at cold-start.
+By default it is a lightweight Control Plane Session, not one of the four flow roles.
+
+## §1 Project identification
+
+```yaml
+project_name: {plan.adopter_name}
+adopter_track: {plan.track}
+orchestration_mode: flow
+framework_version: {FRAMEWORK_VERSION}
+charter_path: ./charter.yaml
+```
+
+## §2 Framework governance chain (role/on-demand load)
+
+Default Control Plane Sessions do not `@`-include the full governance chain. When a session is
+explicitly activated as a role session, load these in order:
+
+1. `aidazi/governance/constitution-core.md` (always-load kernel; full `aidazi/governance/constitution.md` on-demand per its triggers)
+2. `aidazi/governance/authoring-kernel.md` (always-load kernel; full `aidazi/governance/doc_governance.md` on-demand per context_briefing §2.6)
+3. `aidazi/governance/context_briefing.md`
+
+Then the session loads its role card from `aidazi/role-cards/`.
+
+## §3A Default Control Plane Session
+
+When the human has not explicitly activated a role, the session classifies the natural-language
+request, records the interpreted intent, reads the small control state index, and dispatches or
+prepares the correct role/runner path. It is not a fifth role and does not sign role artifacts.
+
+{_CONTROL_PLANE_LOAD_BLOCK}
+
+## §3 Adopter-side state ledgers (load at cold-start)
+
+@./docs/current/adoption-state.md          — per-Δ status; override registry
+@./docs/current/agent_context_guide.md     — per-task reading lists
+
+Runtime invariants and domain taxonomy are role/on-demand context, not default Control Plane context.
+
+## §4 Flow 4-role chain registry
+
+This project instantiates the FLOW chain (`orchestration_mode: flow`) per `charter.yaml`
+`tooling`: **Flow Plan Agent** (`tooling.plan`), **Flow Plan-Review Agent**
+(`tooling.plan_review`), **Flow Deliver Agent (Implementer)** (`tooling.deliver` — it WRITES
+CODE; distinct from the delivery chain's Tech-Lead Deliver per
+`aidazi/governance/flow-governance.md` §2), and **Flow QA Agent** (`tooling.qa`). See
+`charter.yaml` for each role's harness/provider/model binding; first run: `FLOW-FIRST-RUN.md`
+at the aidazi framework root.
+
+## §5 Loop discipline
+
+This project uses the **Flow Loop** (plan → plan-review → 👤 plan signoff → deliver →
+QA/triage loop → 👤 ship signoff), named distinctly per §1.7-E. The legacy Delivery Loop is
+not instantiated here; if another loop is added later it is named distinctly too.
 
 ## §6 Adopter-specific overrides
 
@@ -446,8 +752,10 @@ __pycache__/
 
 
 def _build_adoption_state(plan: AdopterPlan) -> str:
-    harnesses = sorted({r.harness for r in plan.llm_roles.values()
-                        if r.harness in ("claude_code", "codex", "cursor")})
+    # Pin from the SAME mode-aware harness set as the CLAUDE.md/.cursor emission
+    # (_plan_harnesses) — charter vs adoption-state must never declare disjoint sets.
+    harnesses = sorted({h for h in _plan_harnesses(plan)
+                        if h in ("claude_code", "codex", "cursor")})
     pin = ", ".join(harnesses) if harnesses else "claude_code"
     return f"""---
 title: Adoption state — {plan.adopter_name}
@@ -481,6 +789,10 @@ def _build_onboarding_record(plan: AdopterPlan, probe_rows: Optional[list] = Non
         f"| Facet-A reachability probe | {probe_summary} |",
         "| Exit validators | see docs/current/adoption-readiness.md |",
     ]
+    if plan.orchestration_mode == "flow":
+        # adopter_init is git-free; the prerequisite is recorded, not performed.
+        lines.append("| Flow git prerequisite | the flow engine refuses a non-git target — "
+                     "`git init && git add -A && git commit` before the first run |")
     if probe_rows:
         lines += ["", "## Facet-A reachability probe rows", "",
                   "| Role | Harness | Status | Detail |", "|---|---|---|---|"]
@@ -528,6 +840,13 @@ def _build_seed_brief(plan: AdopterPlan) -> str:
         "## Summary", "",
         plan.brief_summary, "",
     ]
+    if plan.orchestration_mode == "flow":
+        lines += [
+            "## Flow requirement seed", "",
+            "This file is the flow requirement-document seed — pass it as `--requirement` to "
+            "the flow CLI (`aidazi/engine-kit/flow/cli.py`). It is a SEED, not proof of "
+            "requirement completeness; the `mission_start` checkpoint retains human authority.",
+            ""]
     if not plan.brief_confirmed:
         lines += [
             "> NOTE: gate-1 is NOT signed (`confirmed_by_human: false`). The adopter is not yet "
@@ -827,6 +1146,14 @@ class ProbeRow:
     detail: str
 
 
+def _probe_bindings(plan: AdopterPlan) -> list:
+    """The (role, binding) rows the probe iterates: the 5 legacy roles, or the two flow
+    bindings (author = plan+deliver, judge = plan_review+qa) — one row per binding."""
+    if plan.orchestration_mode == "flow":
+        return [("author", plan.flow_author), ("judge", plan.flow_judge)]
+    return list(plan.llm_roles.items())
+
+
 def _load_local_env(root: str, filenames=(".env.local", ".env")) -> dict:
     """Minimal KEY=VALUE loader for a gitignored .env.local/.env under `root` (zero deps).
     Returns a DICT; does NOT mutate os.environ. Mirrors run_loop.load_local_env, which is NOT
@@ -882,7 +1209,7 @@ def run_reachability_probe(plan: AdopterPlan, depth: str, *, env=None, writer=No
         merged.update(env)  # an already-exported var always wins over the file
         env = merged
     rows = []
-    for role, b in plan.llm_roles.items():
+    for role, b in _probe_bindings(plan):
         if b.harness == "headless":
             if depth == "live":
                 rows.append(_probe_headless_live(role, b, env))
@@ -1043,6 +1370,128 @@ def collect_answers_interactive(framework_root: str, *, reader=None, writer=None
     return data
 
 
+#: Flow binding defaults (harness, provider, model, capability_ref) — the flow template's
+#: author/judge pairing (independence: different harness AND model, validator-enforced).
+_FLOW_BINDING_DEFAULTS = {
+    "author": ("claude_code", "anthropic", "claude-opus-4-8", "anthropic-opus-judge"),
+    "judge": ("codex", "openai", "gpt-5.6-terra", "openai-gpt56-terra-qa"),
+}
+
+
+def collect_answers_interactive_dispatch(framework_root: str, *, reader=None,
+                                         writer=None) -> dict:
+    """Thin mode dispatcher for main()'s interactive branch: asks ONLY the
+    orchestration-mode question (default delivery = today's flow untouched), then delegates
+    to the mode's collector. The legacy collector keeps its EXACT prompt sequence."""
+    reader = reader or input
+    _w = writer or sys.stdout.write
+    for _ in range(3):
+        raw = _ask(reader, _w, "Orchestration mode [delivery|flow]", "delivery").strip().lower()
+        if raw in ("delivery", "flow"):
+            break
+        _w(f"  {raw!r} is not a mode; enter 'delivery' or 'flow'.\n")
+    else:
+        raise InitError("invalid orchestration mode after 3 attempts")
+    if raw == "flow":
+        return collect_answers_interactive_flow(framework_root, reader=reader, writer=_w)
+    return collect_answers_interactive(framework_root, reader=reader, writer=_w)
+
+
+def collect_answers_interactive_flow(framework_root: str, *, reader=None, writer=None) -> dict:
+    """Prompt for ONLY the genuine FLOW choices; return a validated flow answers DICT.
+    I3 discipline identical to the legacy collector: the intent-contract confirm + the brief
+    gate-1 sign-off are set true ONLY when the human types yes — never defaulted true."""
+    reader = reader or input
+    _w = writer or sys.stdout.write
+
+    def ask(label, default=None):
+        return _ask(reader, _w, label, default)
+
+    _w("aidazi FLOW-mode adopter bootstrap — answer the project's genuine choices.\n\n")
+    name = ask("Adopter/project name (kebab-case)") or "adopter"
+    track = ask("Track [type_a|type_b|type_c|type_a_b_hybrid]", "type_a")
+    greenfield = _ask_bool(reader, _w, "Greenfield (empty repo)?", True)
+
+    _w("\nIntent contract (the customer's north star):\n")
+    goal = ask("  Goal (one line)")
+    standard = ask("  Standard (how good is good enough)")
+    proof = ask("  Proof of done (observable outcome)")
+    intent_confirmed = _ask_bool(reader, _w, "  Confirm the intent contract (you, the human)?", False)
+    brief_signed = _ask_bool(reader, _w, "  Sign the seed research brief now (gate 1)?", False)
+
+    _w("\nEval command (the flow engine runs it after deliver and after every triage fix):\n")
+    _w("  CWD is the per-gate ARTIFACTS dir, NOT the work repo — anchor repo-bound\n"
+       "  checks with $EVAL_REPO_DIR (exported by the orchestrator).\n")
+    eval_cmd = ask("  Eval cmd", 'cd "$EVAL_REPO_DIR" && python -m pytest -q')
+    if "EVAL_REPO_DIR" not in eval_cmd and "EVAL_RUN_DIR" not in eval_cmd:
+        _w("  NOTE: this cmd references neither $EVAL_REPO_DIR nor $EVAL_RUN_DIR —\n"
+           "  it will run in the artifacts dir, not your repo. Prefix with\n"
+           '  `cd "$EVAL_REPO_DIR" && ` if it should run against the repo.\n')
+    eval_to = _ask_int(reader, _w, "  Eval timeout seconds", 600)
+
+    _w("\nBudget:\n")
+    fix_rounds = _ask_int(reader, _w, "  Max fix rounds total", 6)
+    wall = _ask_int(reader, _w, "  Max wall-clock minutes", 480)
+
+    data = {
+        "adopter_name": name, "track": track, "greenfield": greenfield,
+        "orchestration_mode": "flow",
+        "intent_contract": {"goal": goal, "standard": standard, "proof_of_done": proof,
+                            "confirmed_by_human": intent_confirmed, "confirmed_at": None},
+        "eval": {"cmd": eval_cmd, "timeout_seconds": eval_to},
+        "research_brief": {"title": f"{name} seed brief", "summary": goal,
+                           "confirmed_by_human": brief_signed, "customer_signed": brief_signed},
+    }
+
+    _w("\nFlow role bindings (author = plan + deliver; judge = plan_review + qa;\n"
+       "independence: DIFFERENT harness AND model, validator-enforced):\n")
+    for _attempt in range(3):
+        flow: dict = {
+            "author": _collect_flow_binding(reader, _w, "author (plan + deliver)",
+                                            _FLOW_BINDING_DEFAULTS["author"]),
+            "judge": _collect_flow_binding(reader, _w, "judge (plan_review + qa)",
+                                           _FLOW_BINDING_DEFAULTS["judge"]),
+        }
+        wl = _ask_list(reader, _w, "  QA write_allowlist globs (outside the eval-collection "
+                       "root; disjoint from do_not_touch)",
+                       ["qa-artifacts/**", "docs/qa-reports/**"])
+        dnt = _ask_list(reader, _w, "  QA do_not_touch globs (your functional-code surface)",
+                        ["src/**"])
+        tools = _ask_list(reader, _w, "  Deliver tools", list(_FLOW_WRITER_TOOLS_DEFAULT))
+        flow["qa"] = {"write_allowlist": wl, "do_not_touch": dnt}
+        flow["deliver_tools"] = tools
+        flow["budget"] = {"max_fix_rounds_total": fix_rounds, "max_wall_clock_minutes": wall}
+        data["flow"] = flow
+        errs = _capability_preflight(data, framework_root)
+        if not errs:
+            break
+        _w("  Flow binding/charter validation errors — fix these:\n")
+        for e in errs:
+            _w(f"    - {e}\n")
+    else:
+        raise InitError("flow bindings still invalid after 3 attempts")
+    return data
+
+
+def _collect_flow_binding(reader, _w, label: str, defaults: tuple) -> dict:
+    dh, dp, dm, dc = defaults
+    _w(f"  [{label}]\n")
+    entry = {"harness": _ask(reader, _w, "    harness", dh),
+             "provider": _ask(reader, _w, "    provider", dp),
+             "model": _ask(reader, _w, "    model", dm)}
+    cap = _ask(reader, _w, "    capability_ref (blank = none)", dc)
+    if cap:
+        entry["capability_ref"] = cap
+    if entry["harness"] == "headless":
+        for key, lab in (("endpoint", "    endpoint (base URL, blank if using endpoint_env)"),
+                         ("endpoint_env", "    endpoint_env (env var NAME)"),
+                         ("api_key_env", "    api_key_env (env var NAME)")):
+            val = _ask(reader, _w, lab, "")
+            if val:
+                entry[key] = val
+    return entry
+
+
 def _collect_roles(reader, _w) -> dict:
     roles = {}
     for role in _INTERACTIVE_ROLES:
@@ -1067,19 +1516,49 @@ def _collect_roles(reader, _w) -> dict:
 
 def _capability_preflight(data: dict, framework_root: str) -> list:
     """Offline (registry + denylist) validation of the tentative answers: schema + the charter
-    capability gate. Returns error strings, or [] if clean."""
+    capability gate, MODE-dispatched — flow answers validate the IN-MEMORY flow charter
+    (charter_validator self-dispatches on orchestration_mode; its error text IS the wizard's
+    rejection text, single source of truth for the independence ERRORs) plus the flow writer
+    tool-grant check. Returns error strings, or [] if clean."""
     try:
         _validate_answers_schema(data, framework_root)
     except InitError as exc:
         return [str(exc)]
     plan = _plan_from_data(data)
+    templates = load_templates(framework_root)
     # [R3 B-1] validate the charter IN-MEMORY (validate_charter is pure) — no temp-file write,
     # so the interactive preflight has no write site at all.
-    charter = yaml.safe_load(_build_charter(plan, load_templates(framework_root)["charter"]))
+    if plan.orchestration_mode == "flow":
+        charter = yaml.safe_load(_build_flow_charter(plan, templates["flow_charter"]))
+    else:
+        charter = yaml.safe_load(_build_charter(plan, templates["charter"]))
     rep = charter_validator.validate_charter(charter)
-    if rep.ok:
-        return []
-    return [getattr(e, "render", lambda: str(e))() for e in rep.errors]
+    errs = [] if rep.ok else [getattr(e, "render", lambda: str(e))() for e in rep.errors]
+    if plan.orchestration_mode == "flow":
+        errs.extend(_flow_writer_tool_errors(plan))
+    return errs
+
+
+def _flow_writer_tool_errors(plan: AdopterPlan) -> list:
+    """[Codex R2-1] fail-closed at ANSWER time: a claude_code-backed flow WRITER
+    (deliver = author, qa = judge) whose effective tools grant lacks 'Bash' can never run
+    its gates or commit — a headless claude_code session auto-denies Bash without an
+    explicit grant (sandbox workspace_write covers only file edits), and the flow engine
+    REFUSES such a spawn fail-closed (engine-kit/flow/engine.py pre-spawn guard). The
+    defaults always include Bash, so this fires only on explicit overrides."""
+    errs = []
+    for key, binding, tools in (("deliver", plan.flow_author, plan.deliver_tools),
+                                ("qa", plan.flow_judge, plan.qa_tools)):
+        if binding.harness != "claude_code":
+            continue
+        if "Bash" not in (tools or []):
+            errs.append(
+                f"tooling.{key} is claude_code-backed but its tools grant {tools!r} lacks "
+                f"'Bash' — a headless claude_code session auto-denies Bash without an "
+                f"explicit grant, so the writer cannot run gates or commit; the flow engine "
+                f"refuses such a spawn. Include 'Bash' (default: "
+                f"{list(_FLOW_WRITER_TOOLS_DEFAULT)})")
+    return errs
 
 
 def _ask(reader, writer, label: str, default=None) -> str:
@@ -1118,6 +1597,109 @@ def _ask_int(reader, writer, label: str, default: int) -> int:
 
 
 # --------------------------------------------------------------------------- #
+# Orchestration-mode postcondition + flow epilogue (design D4 / Codex R1-2+R2-2+R3-1)
+# --------------------------------------------------------------------------- #
+_MODE_MARKER_RE = re.compile(r"<!--\s*aidazi-orchestration-mode:\s*([A-Za-z_-]+)\s*-->")
+
+
+def _disk_orchestration_mode(dest: str) -> tuple:
+    """(charter_mode, agents_mode) read from DISK after materialize. charter.yaml:
+    orchestration_mode value, absent/unparseable = delivery. AGENTS.md: the machine-readable
+    marker comment, absent = delivery."""
+    charter_mode = "delivery"
+    try:
+        charter = yaml.safe_load(_read_text(os.path.join(dest, "charter.yaml")))
+    except yaml.YAMLError:
+        charter = None
+    if isinstance(charter, dict):
+        raw = charter.get("orchestration_mode")
+        if raw is not None:
+            charter_mode = raw if isinstance(raw, str) else "invalid"
+    m = _MODE_MARKER_RE.search(_read_text(os.path.join(dest, "AGENTS.md")))
+    agents_mode = m.group(1) if m else "delivery"
+    return charter_mode, agents_mode
+
+
+def _mode_postcondition_failures(dest: str, requested_mode: str) -> list:
+    """[Codex R1-2 + R2-2] fail-closed mode postcondition, NEVER an implicit overwrite:
+    after materialize, the on-disk charter mode AND the AGENTS.md mode marker must BOTH
+    equal the requested mode — a brownfield run whose preserved tree is the OTHER mode
+    (flow request over a preserved legacy tree, or delivery request over a preserved flow
+    tree) is rc 2 with remediation, not a silent mixed-mode scaffold. For a flow request it
+    ALSO re-checks the on-disk writer tool grants ([Codex R3-1]) — a PRESERVED charter can
+    carry a grant the answers-time preflight never saw."""
+    failures = []
+    charter_mode, agents_mode = _disk_orchestration_mode(dest)
+    for label, got in (("charter.yaml", charter_mode), ("AGENTS.md", agents_mode)):
+        if got != requested_mode:
+            failures.append(
+                f"preserved {label} is {got} but this run requested orchestration mode "
+                f"{requested_mode}; re-run with --overwrite to regenerate it, or use a "
+                f"different dest")
+    if requested_mode == "flow":
+        failures.extend(_disk_flow_writer_grant_failures(dest))
+    return failures
+
+
+def _disk_flow_writer_grant_failures(dest: str) -> list:
+    """[Codex R3-1] the answers-time Bash preflight cannot see a PRESERVED brownfield
+    charter, and the flow engine refuses a claude_code writer grant lacking Bash only at
+    spawn time — so a flow scaffold must re-check the DISK charter's deliver/qa grants or
+    rc 0 could hand over a structurally unusable flow tree. Effective harness = harness with
+    truthy agent_kind fallback (the runtime idiom); the tools value is normalized EXACTLY
+    like the flow engine's _role_routing (dict → its allow list; list/tuple → list;
+    else [])."""
+    failures = []
+    try:
+        charter = yaml.safe_load(_read_text(os.path.join(dest, "charter.yaml")))
+    except yaml.YAMLError:
+        return failures  # unparseable already fails the mode check (= delivery ≠ flow)
+    tooling = charter.get("tooling") if isinstance(charter, dict) else None
+    if not isinstance(tooling, dict):
+        return failures
+    for key in ("deliver", "qa"):
+        rc = tooling.get(key)
+        if not isinstance(rc, dict):
+            continue
+        eff = rc.get("harness") or rc.get("agent_kind") or ""
+        if eff != "claude_code":
+            continue
+        raw_tools = rc.get("tools")
+        if isinstance(raw_tools, dict):
+            tools = [str(t) for t in (raw_tools.get("allow") or [])]
+        elif isinstance(raw_tools, (list, tuple)):
+            tools = [str(t) for t in raw_tools]
+        else:
+            tools = []
+        if "Bash" not in tools:
+            failures.append(
+                f"on-disk charter tooling.{key} is claude_code-backed but its tools grant "
+                f"{raw_tools!r} lacks 'Bash' — the flow engine refuses such a writer spawn "
+                f"(a headless claude_code session auto-denies Bash without an explicit "
+                f"grant); re-run with --overwrite to regenerate charter.yaml, or use a "
+                f"different dest")
+    return failures
+
+
+def _print_flow_epilogue(dest: str, plan: AdopterPlan, writer) -> None:
+    """Honest flow handoff ([Codex R1-5]): adopter_init stays git-free — it never runs git.
+    If dest is not a git repo (read-only os.path check; never affects rc), print the exact
+    prerequisite FIRST (the flow engine refuses a non-git target), then hand off to the flow
+    CLI with the seed brief as the requirement document (FLOW-FIRST-RUN.md §2)."""
+    writer("\nAll checks GREEN (four validators + intent confirmation). Next (flow mode):\n")
+    if not os.path.exists(os.path.join(dest, ".git")):
+        writer("  - PREREQUISITE: the flow engine refuses a non-git target — initialize "
+               "the repo first:\n"
+               "      git init && git add -A && git commit -m \"bootstrap\"\n")
+    brief_rel = os.path.join("docs", "research-briefs",
+                             f"RB-001-{_slug(plan.adopter_name)}.md")
+    writer("  - review charter.yaml, then start the first flow with the seed brief as the\n"
+           "    requirement document (see FLOW-FIRST-RUN.md §2 at the aidazi framework root):\n"
+           f"      python aidazi/engine-kit/flow/cli.py --charter charter.yaml --repo-dir . \\\n"
+           f"        --requirement {brief_rel} --flow-id first-flow\n")
+
+
+# --------------------------------------------------------------------------- #
 # CLI
 # --------------------------------------------------------------------------- #
 def _artifact_manifest(artifacts: dict) -> str:
@@ -1128,10 +1710,12 @@ def _artifact_manifest(artifacts: dict) -> str:
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(
         description="Scaffold a new aidazi adopter to four-validator GREEN, from an answers file "
-                    "or interactively.")
+                    "or interactively. Supports orchestration_mode delivery (default; the 5-role "
+                    "chain) and flow (the 4-role flow chain).")
     parser.add_argument("dest", help="target adopter directory (created if absent)")
     parser.add_argument("--answers", default=None,
-                        help="path to answers.json (schema §7.1); omit for interactive prompts")
+                        help="path to answers.json (schema §7.1; orchestration_mode: 'flow' for "
+                             "a flow-mode adopter); omit for interactive prompts")
     parser.add_argument("--framework-root", default=None,
                         help="framework source root (default: derived from this file's location)")
     parser.add_argument("--force", action="store_true",
@@ -1161,7 +1745,7 @@ def main(argv=None) -> int:
             # a non-TTY no-answers invocation interactive.
             if not sys.stdin.isatty():
                 raise InitError("no --answers and stdin is not a TTY; pass --answers <file.json>")
-            data = collect_answers_interactive(framework_root)
+            data = collect_answers_interactive_dispatch(framework_root)
             if args.emit_answers:
                 emit_path = os.path.abspath(args.emit_answers)
                 _assert_not_in_framework(emit_path, framework_root)  # [R3 B-1] never write into framework
@@ -1205,14 +1789,26 @@ def main(argv=None) -> int:
     intent_ok = plan.intent_confirmed
     if not intent_ok:
         sys.stdout.write("  [FAIL] intent contract  confirmed_by_human is false\n")
-    if outcome["green"] and intent_ok:
-        sys.stdout.write("\nAll checks GREEN (four validators + intent confirmation). Next: "
-                         "review charter.yaml, then run the first loop.\n")
+    # [Codex R1-2 + R2-2 + R3-1] orchestration-mode postcondition, read from DISK: the
+    # materialized (possibly PRESERVED) charter + AGENTS.md must both carry the requested
+    # mode, and a flow tree's writer grants must be spawnable — fail-closed (rc 2 +
+    # remediation), never an implicit overwrite.
+    mode_failures = _mode_postcondition_failures(args.dest, plan.orchestration_mode)
+    for mf in mode_failures:
+        sys.stdout.write(f"  [FAIL] orchestration mode  {mf}\n")
+    if outcome["green"] and intent_ok and not mode_failures:
+        if plan.orchestration_mode == "flow":
+            _print_flow_epilogue(args.dest, plan, sys.stdout.write)
+        else:
+            sys.stdout.write("\nAll checks GREEN (four validators + intent confirmation). Next: "
+                             "review charter.yaml, then run the first loop.\n")
         return 0
     sys.stdout.write("\nNOT green — remediation:\n")
     if not intent_ok:
         sys.stdout.write("  - intent contract is not confirmed (confirmed_by_human: false) — the "
                          "authorized human must confirm the intent contract.\n")
+    for mf in mode_failures:
+        sys.stdout.write(f"  - {mf}\n")
     if not outcome["green"]:
         sys.stdout.write(outcome["status_render"] + "\n")
     return 2
