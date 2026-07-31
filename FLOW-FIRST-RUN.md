@@ -11,8 +11,8 @@
 ## 0. What you need
 
 - The aidazi framework checkout (this repo, or vendored as `aidazi/` in an
-  adopter repo — flow charters are authored manually from the template in v1;
-  `adopter_init` wiring is deferred).
+  adopter repo — author the flow charter manually from the template, or
+  bootstrap with `adopter_init.py` — orchestration mode `flow`).
 - A **git repo** to deliver into (the flow engine refuses a non-git target;
   gitignore `.orchestrator/` there — the run home is machine-owned evidence).
 - A requirement document (any markdown file — it gets snapshotted; later
@@ -34,6 +34,10 @@ Copy the template and edit:
 ```bash
 cp aidazi/templates/flow/mission-charter.flow.yaml ./charter.flow.yaml
 ```
+
+(Alternatively, `engine-kit/tools/adopter_init.py` scaffolds a complete flow
+adopter — charter included, validator-green — from an answers file with
+`"orchestration_mode": "flow"` or the interactive mode question.)
 
 You MUST get right (the validator refuses otherwise):
 

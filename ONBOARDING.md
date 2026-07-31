@@ -75,13 +75,17 @@ guide and follows it** — it does not paraphrase it here. This wizard's only ad
 value is sequencing, idempotency, non-destructiveness, audit, and
 recommend-then-confirm.
 
-> **Flow mode (experimental) is NOT wired into this wizard.** This wizard
-> installs the 5-role delivery chain. The experimental 4-role flow chain
+> **Flow mode (experimental) IS supported by `adopter_init`.** This wizard's
+> steps install the 5-role delivery chain. The experimental 4-role flow chain
 > (`orchestration_mode: flow` — plan → plan-review → human plan signoff →
-> deliver → QA loop → human ship signoff) is charter-opt-in only: author its
-> charter **manually** from `templates/flow/mission-charter.flow.yaml` and
-> follow `FLOW-FIRST-RUN.md`. `adopter_init` support is deliberately deferred
-> until flow is validated; nothing here changes for adopters who don't opt in.
+> deliver → QA loop → human ship signoff) can be bootstrapped with
+> `engine-kit/tools/adopter_init.py`: answer `flow` at the interactive
+> orchestration-mode question, or set `"orchestration_mode": "flow"` in the
+> answers file. Authoring the flow charter **manually** from
+> `templates/flow/mission-charter.flow.yaml` remains valid. Either way, the
+> target must be a **git repo** before the first run (the flow engine refuses a
+> non-git target) — follow `FLOW-FIRST-RUN.md`. Nothing here changes for
+> adopters who don't opt in.
 
 ---
 

@@ -130,7 +130,7 @@ flowchart LR
 ```
 
 - **何时选 flow、何时选 5 角色链**:flow 适合**单一连贯信封**——一个强 agent 能在一个长会话里按一份评审过的计划整体实现,而你要的是计划级(而非 milestone 级)的人类控制。多 milestone 项目、长程 roadmap、campaign 自动化、或以 sub-sprint 节奏和逐 milestone Acceptance 为要点的场景,请继续用 5 角色 delivery/campaign 链。两条链绝不混用:legacy 入口拒绝 flow charter,反之亦然。
-- **Opt-in 与实验性定位**:不写 `orchestration_mode: flow` 时一切不变——逐字节一致。flow 的治理独立于宪法之外(`governance/flow-governance.md`,experimental;5 角色链仍是 v4 宪法唯一 universal 链;并入宪法是未来的 v5-major 事件)。流程文档:`process/flow-loop.md`;引擎:`engine-kit/flow/`;首跑指南:[`FLOW-FIRST-RUN.md`](FLOW-FIRST-RUN.md)。
+- **Opt-in 与实验性定位**:不写 `orchestration_mode: flow` 时一切不变——逐字节一致。flow 的治理独立于宪法之外(`governance/flow-governance.md`,experimental;5 角色链仍是 v4 宪法唯一 universal 链;并入宪法是未来的 v5-major 事件)。流程文档:`process/flow-loop.md`;引擎:`engine-kit/flow/`;首跑指南:[`FLOW-FIRST-RUN.md`](FLOW-FIRST-RUN.md)。新接入方也可用 `engine-kit/tools/adopter_init.py` 向导起步(orchestration mode 选 `flow`)。
 - **哪些是硬的**:两个阻塞式人签关口;独立判官(harness 与 model 双异,validator 强制);对签署计划 `do_not_touch` + 保护面的机械 scope 闸;QA 逐轮写允许清单闸;引擎侧派生(绝不采信自报)的 blocking 计数;hash 链审计脊柱。
 
 ### 2.3 支撑组件

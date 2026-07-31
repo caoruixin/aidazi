@@ -4,13 +4,18 @@ Proves the scaffolding CORE: answers -> a tree that makes all four adoption vali
 plus the fail-closed invariants I1 (pure build_artifacts), I2 (guarded dest / never the
 framework repo), I3 (never auto-confirm the gate-1 signature).
 """
+import contextlib
+import io
 import json
 import os
+import re
 import shutil
 import sys
 import tempfile
 import unittest
 import unittest.mock
+
+import yaml
 
 _TOOLS_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if _TOOLS_DIR not in sys.path:
@@ -27,6 +32,8 @@ import adoption_status  # noqa: E402
 
 _FRAMEWORK_ROOT = os.path.dirname(os.path.dirname(_TOOLS_DIR))  # <root>/engine-kit/tools -> <root>
 _CANARY_ANSWERS = os.path.join(_FRAMEWORK_ROOT, "examples", "adopter-init-canary", "answers.json")
+_FLOW_CANARY_ANSWERS = os.path.join(_FRAMEWORK_ROOT, "examples", "adopter-init-canary-flow",
+                                    "answers.json")
 
 
 def _load_plan():
@@ -828,6 +835,362 @@ class BrownfieldGovernedDocsTests(unittest.TestCase):
             # the adopter's pre-existing control_plane findings are its OWN — unchanged by Phase-5.
             self.assertEqual(cp_before, cp_after,
                              "adopter_init changed the adopter's pre-existing control_plane findings")
+
+
+# --------------------------------------------------------------------------- #
+# Flow-mode wiring (orchestration_mode split): flow scaffold to validator-green,
+# answer-time refusals, mode postcondition, interactive flow collector.
+# --------------------------------------------------------------------------- #
+_CP_BLOCK_RE = re.compile(r"```control-plane-load\n.*?\n```", re.DOTALL)
+
+
+def _flow_data():
+    return json.load(open(_FLOW_CANARY_ANSWERS))
+
+
+def _write_answers(tmp, data):
+    apath = os.path.join(tmp, "answers.json")
+    json.dump(data, open(apath, "w"))
+    return apath
+
+
+#: Flow answers whose JUDGE is claude_code-backed (qa gets the default writer tool grant) —
+#: author moves to codex so both independence pairs stay provable/different.
+def _flow_data_claude_judge():
+    data = _flow_data()
+    data["flow"]["author"] = {"harness": "codex", "provider": "openai", "model": "gpt-5.6-sol",
+                              "capability_ref": "openai-gpt56-sol-review"}
+    data["flow"]["judge"] = {"harness": "claude_code", "provider": "anthropic",
+                             "model": "claude-opus-4-8",
+                             "capability_ref": "anthropic-opus-judge"}
+    return data
+
+
+class FlowScaffoldGreenTests(unittest.TestCase):
+    def test_flow_happy_path_all_four_validators_green(self):
+        with tempfile.TemporaryDirectory(prefix="ai-flow-green-") as tmp:
+            dest = os.path.join(tmp, "acme-flow")
+            rc = ai.main([dest, "--answers", _FLOW_CANARY_ANSWERS, "--probe", "off"])
+            self.assertEqual(rc, 0, "flow scaffold did not exit 0 (green)")
+            self.assertTrue(charter_validator.validate_file(os.path.join(dest, "charter.yaml")).ok)
+            self.assertTrue(awv.validate_root(dest).ok)
+            self.assertTrue(control_plane_validator.validate_root(dest).ok)
+            self.assertTrue(adoption_status.validate_adoption(dest).ok)
+            # requirements ledger is a campaign/roadmap-class LEGACY artifact — ABSENT in flow.
+            self.assertFalse(os.path.exists(os.path.join(dest, "docs", "requirements-ledger.json")))
+            # the seed brief is present and doubles as the flow requirement seed.
+            briefs = os.listdir(os.path.join(dest, "docs", "research-briefs"))
+            self.assertEqual(len(briefs), 1)
+            brief = ai._read_text(os.path.join(dest, "docs", "research-briefs", briefs[0]))
+            self.assertIn("--requirement", brief)
+
+    def test_flow_charter_preserves_template_pins_and_lands_answers(self):
+        with tempfile.TemporaryDirectory(prefix="ai-flow-pins-") as tmp:
+            dest = os.path.join(tmp, "acme-flow")
+            self.assertEqual(ai.main([dest, "--answers", _FLOW_CANARY_ANSWERS, "--probe", "off"]), 0)
+            c = yaml.safe_load(ai._read_text(os.path.join(dest, "charter.yaml")))
+            self.assertEqual(c["orchestration_mode"], "flow")
+            t = c["tooling"]
+            # template pinned/expert values preserved verbatim
+            self.assertEqual(t["plan"]["sandbox"], "read_only")
+            self.assertEqual(t["plan"]["reasoning_effort"], "high")
+            self.assertEqual(t["plan_review"]["sandbox"], "read_only")
+            self.assertEqual(t["plan_review"]["reasoning_effort"], "xhigh")
+            self.assertEqual(t["plan_review"]["nonconvergence_review_threshold"], 8)
+            self.assertEqual(t["deliver"]["sandbox"], "workspace_write")
+            self.assertEqual(t["deliver"]["timeout_seconds"], 3600)
+            self.assertEqual(t["qa"]["sandbox"], "workspace_write")
+            self.assertEqual(t["qa"]["timeout_seconds"], 3600)
+            self.assertEqual(t["qa"]["loop"]["max_rounds"], 3)
+            self.assertIs(c["autonomy"]["auto_pass_rules"]["clean_pass_auto_advance"], False)
+            self.assertEqual(c["mandatory_checkpoints_added"], [])
+            self.assertEqual(c["autonomy"]["approved_scope"], {"explicitly_out_of_scope": []})
+            # answers landed: bindings, qa lists, deliver tools, eval, budget
+            self.assertEqual(t["plan"]["harness"], "claude_code")
+            self.assertEqual(t["deliver"]["harness"], "claude_code")
+            self.assertEqual(t["plan_review"]["harness"], "codex")
+            self.assertEqual(t["qa"]["harness"], "codex")
+            self.assertEqual(t["qa"]["model"], "gpt-5.6-terra")
+            self.assertEqual(t["qa"]["write_allowlist"], ["qa-artifacts/**", "docs/qa-reports/**"])
+            self.assertEqual(t["qa"]["do_not_touch"], ["src/**"])
+            self.assertEqual(t["deliver"]["tools"],
+                             list(ai._FLOW_WRITER_TOOLS_DEFAULT))
+            self.assertNotIn("tools", t["qa"])  # judge is codex => qa tools popped
+            self.assertIn("EVAL_REPO_DIR", t["eval"]["cmd"])
+            self.assertEqual(c["budget"]["max_fix_rounds_total"], 6)
+            # no legacy tooling keys on a flow charter
+            for legacy in ("research", "dev", "review", "acceptance", "e2e"):
+                self.assertNotIn(legacy, t)
+            # intent contract carried with the human's signature (I3)
+            self.assertIs(c["intent_contract"]["confirmed_by_human"], True)
+
+    def test_flow_agents_md_marker_pointer_and_shared_control_plane_block(self):
+        plan = ai.load_answers(_FLOW_CANARY_ANSWERS, _FRAMEWORK_ROOT)
+        templates = ai.load_templates(_FRAMEWORK_ROOT)
+        agents = ai.build_artifacts(plan, templates)["AGENTS.md"]
+        self.assertIn("<!-- aidazi-orchestration-mode: flow -->", agents)
+        self.assertIn("orchestration_mode: flow", agents)                 # §1 yaml block
+        self.assertIn("FLOW-FIRST-RUN.md", agents)                        # §4 pointer
+        self.assertIn("Flow Deliver Agent (Implementer)", agents)         # distinct naming
+        self.assertIn("Flow Loop", agents)                                # §5, §1.7-E naming
+        # the control-plane-load block is BYTE-IDENTICAL to the delivery variant's
+        delivery_agents = ai.build_artifacts(_load_plan(), templates)["AGENTS.md"]
+        self.assertEqual(_CP_BLOCK_RE.search(agents).group(0),
+                         _CP_BLOCK_RE.search(delivery_agents).group(0))
+
+    def test_flow_unsigned_brief_scaffolds_but_not_green(self):
+        data = _flow_data()
+        data["research_brief"]["confirmed_by_human"] = False
+        with tempfile.TemporaryDirectory(prefix="ai-flow-unsigned-") as tmp:
+            apath = _write_answers(tmp, data)
+            dest = os.path.join(tmp, "acme-flow")
+            rc = ai.main([dest, "--answers", apath, "--probe", "off"])
+            self.assertEqual(rc, 2, "unsigned brief must be NOT green (exit 2), never fabricated")
+            self.assertFalse(adoption_status.validate_adoption(dest).ok)
+
+    def test_flow_epilogue_prints_git_prerequisite_for_non_git_dest(self):
+        with tempfile.TemporaryDirectory(prefix="ai-flow-epi-") as tmp:
+            dest = os.path.join(tmp, "acme-flow")
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                rc = ai.main([dest, "--answers", _FLOW_CANARY_ANSWERS, "--probe", "off"])
+            self.assertEqual(rc, 0)
+            text = out.getvalue()
+            self.assertIn("git init && git add -A && git commit", text)
+            self.assertIn("--requirement", text)   # seed brief handed off to the flow CLI
+
+    def test_flow_probe_rows_cover_author_and_judge(self):
+        plan = ai.load_answers(_FLOW_CANARY_ANSWERS, _FRAMEWORK_ROOT)
+        rows = ai.run_reachability_probe(plan, "binary")
+        self.assertEqual({r.role for r in rows}, {"author", "judge"})
+        for r in rows:
+            self.assertIn(r.status, ("reachable", "warn", "skipped"))
+
+    def test_flow_onboarding_record_carries_git_prerequisite(self):
+        plan = ai.load_answers(_FLOW_CANARY_ANSWERS, _FRAMEWORK_ROOT)
+        record = ai.build_artifacts(plan, ai.load_templates(_FRAMEWORK_ROOT))[
+            "docs/current/onboarding-record.md"]
+        self.assertIn("git init", record)
+
+
+class FlowRefusalTests(unittest.TestCase):
+    def _refused(self, data, needle=None):
+        with tempfile.TemporaryDirectory(prefix="ai-flow-ref-") as tmp:
+            apath = _write_answers(tmp, data)
+            with self.assertRaises(ai.InitError) as ctx:
+                ai.load_answers(apath, _FRAMEWORK_ROOT)
+            if needle:
+                self.assertIn(needle, str(ctx.exception))
+            rc = ai.main([os.path.join(tmp, "acme"), "--answers", apath])
+            self.assertEqual(rc, 3, "flow refusal must be exit 3 (BEFORE any write)")
+            self.assertFalse(os.path.exists(os.path.join(tmp, "acme")))
+
+    def test_same_harness_author_judge_refused(self):
+        data = _flow_data()
+        data["flow"]["judge"] = {"harness": "claude_code", "provider": "anthropic",
+                                 "model": "claude-sonnet-4-6",
+                                 "capability_ref": "anthropic-sonnet-dev"}
+        self._refused(data, needle="flow_independence")
+
+    def test_same_model_author_judge_refused(self):
+        data = _flow_data()
+        data["flow"]["judge"] = {"harness": "codex", "provider": "openai",
+                                 "model": "claude-opus-4-8"}  # same model as the author
+        self._refused(data, needle="flow_independence")
+
+    def test_missing_or_empty_do_not_touch_refused(self):
+        data = _flow_data()
+        del data["flow"]["qa"]["do_not_touch"]
+        self._refused(data)
+        data = _flow_data()
+        data["flow"]["qa"]["do_not_touch"] = []
+        self._refused(data)
+
+    def test_flow_answers_with_legacy_keys_refused(self):
+        legacy = json.load(open(_CANARY_ANSWERS))
+        data = _flow_data()
+        data["llm_roles"] = legacy["llm_roles"]
+        self._refused(data)
+
+    def test_legacy_answers_with_flow_key_refused(self):
+        # D1 else-branch: a legacy-shaped file carrying `flow` without the discriminator is
+        # REFUSED — never a silent delivery scaffold.
+        data = json.load(open(_CANARY_ANSWERS))
+        data["flow"] = _flow_data()["flow"]
+        self._refused(data)
+
+    def test_deliver_tools_without_bash_refused(self):
+        data = _flow_data()   # author is claude_code
+        data["flow"]["deliver_tools"] = ["Read", "Edit"]
+        self._refused(data, needle="Bash")
+
+    def test_qa_tools_without_bash_refused(self):
+        data = _flow_data_claude_judge()   # judge (=qa) is claude_code
+        data["flow"]["qa_tools"] = ["Read"]
+        self._refused(data, needle="Bash")
+
+    def test_qa_tools_default_applies_only_for_claude_judge(self):
+        # claude_code judge without an override gets the default writer grant (incl. Bash).
+        with tempfile.TemporaryDirectory(prefix="ai-flow-qadef-") as tmp:
+            apath = _write_answers(tmp, _flow_data_claude_judge())
+            plan = ai.load_answers(apath, _FRAMEWORK_ROOT)
+            self.assertEqual(plan.qa_tools, list(ai._FLOW_WRITER_TOOLS_DEFAULT))
+            charter = yaml.safe_load(ai.build_artifacts(
+                plan, ai.load_templates(_FRAMEWORK_ROOT))["charter.yaml"])
+            self.assertEqual(charter["tooling"]["qa"]["tools"],
+                             list(ai._FLOW_WRITER_TOOLS_DEFAULT))
+
+
+class FlowLegacyNonRegressionTests(unittest.TestCase):
+    def test_legacy_canary_validates_new_schema_and_stays_delivery_shaped(self):
+        # the delivery/else schema branch is the EXACT legacy shape; the delivery artifacts
+        # keep the ledger and carry NO mode marker (absent marker = delivery). The existing
+        # golden/green tests passing unchanged is the byte-identity proof.
+        plan = ai.load_answers(_CANARY_ANSWERS, _FRAMEWORK_ROOT)
+        self.assertEqual(plan.orchestration_mode, "delivery")
+        artifacts = ai.build_artifacts(plan, ai.load_templates(_FRAMEWORK_ROOT))
+        self.assertNotIn("aidazi-orchestration-mode", artifacts["AGENTS.md"])
+        self.assertIn("docs/requirements-ledger.json", artifacts)
+        charter = yaml.safe_load(artifacts["charter.yaml"])
+        self.assertNotIn("orchestration_mode", charter)
+
+
+class FlowModePostconditionTests(unittest.TestCase):
+    def _run_capture(self, argv):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            rc = ai.main(argv)
+        return rc, out.getvalue()
+
+    def test_flow_request_over_preserved_delivery_tree_rc2(self):
+        # [Codex R1-2/R2-2] a preserved legacy tree must NOT come back rc 0 from a flow
+        # request (and is never implicitly overwritten).
+        with tempfile.TemporaryDirectory(prefix="ai-flow-post1-") as tmp:
+            dest = os.path.join(tmp, "acme")
+            self.assertEqual(ai.main([dest, "--answers", _CANARY_ANSWERS, "--probe", "off"]), 0)
+            charter_before = ai._read_text(os.path.join(dest, "charter.yaml"))
+            rc, text = self._run_capture(
+                [dest, "--answers", _FLOW_CANARY_ANSWERS, "--force", "--probe", "off"])
+            self.assertEqual(rc, 2, "flow request over a preserved delivery tree must be rc 2")
+            self.assertIn("--overwrite", text)
+            self.assertIn("[FAIL] orchestration mode", text)
+            self.assertEqual(ai._read_text(os.path.join(dest, "charter.yaml")), charter_before,
+                             "the preserved delivery charter must never be implicitly overwritten")
+
+    def test_delivery_request_over_preserved_flow_tree_rc2(self):
+        with tempfile.TemporaryDirectory(prefix="ai-flow-post2-") as tmp:
+            dest = os.path.join(tmp, "acme")
+            self.assertEqual(ai.main([dest, "--answers", _FLOW_CANARY_ANSWERS, "--probe", "off"]), 0)
+            charter_before = ai._read_text(os.path.join(dest, "charter.yaml"))
+            rc, text = self._run_capture(
+                [dest, "--answers", _CANARY_ANSWERS, "--force", "--probe", "off"])
+            self.assertEqual(rc, 2, "delivery request over a preserved flow tree must be rc 2")
+            self.assertIn("--overwrite", text)
+            self.assertEqual(ai._read_text(os.path.join(dest, "charter.yaml")), charter_before)
+
+    def _sabotage_tools_then_rerun(self, answers_path, role_key):
+        """Scaffold flow green, strip Bash from the DISK charter's <role_key>.tools, re-run
+        --force (charter differs → PRESERVED): the four validators stay green, so ONLY the
+        [Codex R3-1] writer-grant postcondition can stop the rc 0 lie."""
+        with tempfile.TemporaryDirectory(prefix="ai-flow-bash-") as tmp:
+            dest = os.path.join(tmp, "acme")
+            self.assertEqual(ai.main([dest, "--answers", answers_path, "--probe", "off"]), 0)
+            charter_path = os.path.join(dest, "charter.yaml")
+            charter = yaml.safe_load(ai._read_text(charter_path))
+            charter["tooling"][role_key]["tools"] = ["Read"]
+            with open(charter_path, "w", encoding="utf-8") as fh:
+                yaml.safe_dump(charter, fh, sort_keys=False, allow_unicode=True)
+            self.assertTrue(charter_validator.validate_file(charter_path).ok,
+                            "sanity: the sabotaged charter still validates — only the "
+                            "postcondition can catch the missing Bash grant")
+            rc, text = self._run_capture(
+                [dest, "--answers", answers_path, "--force", "--probe", "off"])
+            self.assertEqual(rc, 2, f"preserved {role_key}.tools without Bash must be rc 2")
+            self.assertIn("Bash", text)
+            self.assertIn("--overwrite", text)
+            # preserved, not silently fixed
+            after = yaml.safe_load(ai._read_text(charter_path))
+            self.assertEqual(after["tooling"][role_key]["tools"], ["Read"])
+
+    def test_preserved_flow_charter_deliver_tools_without_bash_rc2(self):
+        self._sabotage_tools_then_rerun(_FLOW_CANARY_ANSWERS, "deliver")
+
+    def test_preserved_flow_charter_qa_tools_without_bash_rc2(self):
+        with tempfile.TemporaryDirectory(prefix="ai-flow-qaans-") as tmp:
+            apath = _write_answers(tmp, _flow_data_claude_judge())
+            self._sabotage_tools_then_rerun(apath, "qa")
+
+
+class FlowInteractiveTests(unittest.TestCase):
+    # scripted flow answers: mode question first (the thin dispatcher), then the flow
+    # collector's prompt sequence; blanks accept the shown defaults.
+    _FLOW_SCRIPT = [
+        "flow",                                    # orchestration mode
+        "acme-flow-int", "type_a", "yes",
+        "Add refund explanations per the reviewed plan.",
+        "Every decision cites the governing rule.",
+        "QA verifies the verdict against the signed plan.",
+        "yes", "yes",                              # confirm intent + sign brief (I3: typed)
+        "", "600",                                 # eval cmd (anchored default) + timeout
+        "6", "480",                                # budget
+        "", "", "", "",                            # author (defaults)
+        "", "", "", "",                            # judge (defaults)
+        "", "", "",                                # qa allowlist, do_not_touch, deliver tools
+    ]
+
+    def test_scripted_flow_interactive_builds_a_valid_plan(self):
+        it = iter(self._FLOW_SCRIPT)
+        data = ai.collect_answers_interactive_dispatch(
+            _FRAMEWORK_ROOT, reader=lambda: next(it), writer=lambda s: None)
+        self.assertEqual(data["orchestration_mode"], "flow")
+        plan = ai._plan_from_data(data)
+        self.assertEqual(plan.orchestration_mode, "flow")
+        self.assertEqual(plan.adopter_name, "acme-flow-int")
+        self.assertEqual(plan.flow_author.harness, "claude_code")
+        self.assertEqual(plan.flow_judge.harness, "codex")
+        self.assertTrue(plan.intent_confirmed)     # I3: only because the script typed "yes"
+        self.assertTrue(plan.brief_confirmed)
+        self.assertIn("EVAL_REPO_DIR", plan.eval_cmd)
+        # the scripted answers scaffold to GREEN end-to-end
+        with tempfile.TemporaryDirectory(prefix="ai-flow-int-") as tmp:
+            apath = _write_answers(tmp, data)
+            rc = ai.main([os.path.join(tmp, "acme"), "--answers", apath, "--probe", "off"])
+            self.assertEqual(rc, 0)
+
+    def test_mode_dispatcher_default_is_delivery(self):
+        it = iter([""] + list(InteractiveTests._SCRIPT))   # blank => delivery default
+        data = ai.collect_answers_interactive_dispatch(
+            _FRAMEWORK_ROOT, reader=lambda: next(it), writer=lambda s: None)
+        self.assertNotIn("orchestration_mode", data)
+        self.assertIn("llm_roles", data)
+
+    def test_mode_dispatcher_garbage_refused_after_3_attempts(self):
+        it = iter(["banana", "fllow", "campaign"])
+        with self.assertRaises(ai.InitError):
+            ai.collect_answers_interactive_dispatch(
+                _FRAMEWORK_ROOT, reader=lambda: next(it), writer=lambda s: None)
+
+    def test_flow_i3_no_confirm_leaves_flags_false(self):
+        script = list(self._FLOW_SCRIPT)
+        script[7] = "no"   # confirm intent
+        script[8] = "no"   # sign brief
+        it = iter(script)
+        data = ai.collect_answers_interactive_dispatch(
+            _FRAMEWORK_ROOT, reader=lambda: next(it), writer=lambda s: None)
+        self.assertFalse(data["intent_contract"]["confirmed_by_human"])
+        self.assertFalse(data["research_brief"]["confirmed_by_human"])
+
+    def test_flow_interactive_3_bad_binding_attempts_raise(self):
+        # judge == author (same harness AND model) three times ⇒ controlled InitError.
+        bad_round = ["", "", "", "",                            # author (defaults)
+                     "claude_code", "anthropic", "claude-opus-4-8", "anthropic-opus-judge",
+                     "", "", ""]                                # qa lists + tools
+        script = list(self._FLOW_SCRIPT[1:13])                  # intro w/o the mode question
+        script += bad_round * 3
+        it = iter(script)
+        with self.assertRaises(ai.InitError):
+            ai.collect_answers_interactive_flow(
+                _FRAMEWORK_ROOT, reader=lambda: next(it), writer=lambda s: None)
 
 
 if __name__ == "__main__":
